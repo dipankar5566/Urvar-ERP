@@ -33,8 +33,8 @@ module.exports = {
       env: {
         NODE_ENV: "production",
       },
-      error_file: "D:/urvar-erp/logs/erp-error.log",
-      out_file: "D:/urvar-erp/logs/erp-out.log",
+      error_file: "D:/Urvar-ERP/logs/erp-error.log",
+      out_file: "D:/Urvar-ERP/logs/erp-out.log",
       merge_logs: true,
       time: true,
     },
