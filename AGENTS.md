@@ -198,10 +198,18 @@ any of the four.
   ever see that invariant, check `pwd` before suspecting anything else — it cost most of a day
   once, chasing app code, Next versions and a needless `npm ci`.
 - **Production runs `next start` under PM2** (`ecosystem.config.js`, app name `urvar-erp`).
-  After a code change: `npx next build` then `npx pm2 restart urvar-erp`. `npx pm2 save` keeps
-  the process list across reboots, and a logon script in the user's Startup folder runs
-  `pm2 resurrect` — note that is *logon*, not boot, because `pm2 startup` is not supported on
-  Windows and Task Scheduler needs Administrator.
+  After a code change: `npx next build` then `npx pm2 restart urvar-erp`. Reboots are handled
+  by the `pm2.exe` Windows service (Automatic, starts at boot, no logon needed), which runs
+  `pm2 resurrect` from `C:\ProgramData\pm2\home\dump.pm2` — the same PM2 instance also runs
+  `urvar-crm`, `urvar-voice-agent`, `urvar-website` and `urvar-attendance`.
+- **Never `pm2 save` while any app is stopped — it freezes "stopped" into the reboot snapshot.**
+  Resurrect restores every app in the exact state it was saved in, so a save taken mid-deploy
+  (app stopped) means that app silently stays down after every reboot. This happened on
+  2026-10-23: `urvar-erp`, `urvar-crm` and `urvar-voice-agent` were saved as stopped and didn't
+  auto-start for weeks. Bring everything back `online` first, check `pm2 ls`, then save — and
+  always with `PM2_HOME=C:\ProgramData\pm2\home` (the service's home, also set as a Machine env
+  var), never a per-user `~/.pm2`. A normal deploy only needs `pm2 restart`, which needs no
+  save; `pm2 save` is only for process-list changes (new/removed app).
 - **A 200 is not proof the site works.** Both outages in this repo's history served 200 for the
   HTML while the app was dead client-side. Verify by logging in and loading pages with
   Playwright, failing on any 4xx/5xx sub-resource — `verify-live.mjs` and `diag-buttons.mjs`
