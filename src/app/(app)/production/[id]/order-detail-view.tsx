@@ -14,6 +14,10 @@ import {
   PackageCheck,
   MapPin,
   AlertTriangle,
+  Pencil,
+  Trash2,
+  PackagePlus,
+  Undo2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,12 +40,27 @@ import {
   recordReading,
   completeProductionOrder,
   cancelProductionOrder,
+  updateProductionOrder,
+  issueExtraMaterial,
+  returnUnusedMaterial,
+  updateReading,
+  deleteReading,
 } from "@/modules/production/actions";
+import type { SessionUser } from "@/lib/session";
 import { assignBeds } from "@/modules/layout/actions";
 import type { OrderDetail } from "@/modules/production/queries";
 import { STATUS_BADGE } from "@/modules/production/badges";
 import { fmtDateTime } from "@/lib/dates";
 import { fmtQty, fmtPct } from "@/lib/format";
+
+type Option = { id: number; name: string };
+export type EditOptions = {
+  formulas: Option[];
+  templates: Option[];
+  warehouses: Option[];
+  supervisors: Option[];
+};
+type IssuableItem = { id: number; name: string; uom: string };
 
 type BedOption = {
   id: number;
@@ -54,12 +73,21 @@ export function OrderDetailView({
   detail,
   bedOptions,
   assignedBedIds,
+  user,
+  editOptions,
+  issuableItems,
 }: {
   detail: OrderDetail;
   bedOptions: BedOption[];
   assignedBedIds: number[];
+  user: SessionUser;
+  editOptions: EditOptions;
+  issuableItems: IssuableItem[];
 }) {
-  const { order, stages, readings, batch } = detail;
+  const { order, stages, readings, materials, batch } = detail;
+  const stageStatus = new Map(stages.map((s) => [s.id, s.status]));
+  const canEditReading = (r: (typeof readings)[number]) =>
+    user.role === "admin" || (r.recordedBy === user.id && stageStatus.get(r.orderStageId) === "in_progress");
   const [pending, startTransition] = useTransition();
   const badge = STATUS_BADGE[order.status];
   const activeStage = stages.find((s) => s.status === "in_progress");
@@ -127,6 +155,7 @@ export function OrderDetailView({
                 {pending ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Play className="mr-1 h-4 w-4" />}
                 Start Production
               </Button>
+              <EditOrderDialog order={order} options={editOptions} />
               <CancelOrderDialog orderId={order.id} orderNo={order.orderNo} inProgress={false} />
             </>
           )}
@@ -263,6 +292,47 @@ export function OrderDetailView({
         </CardContent>
       </Card>
 
+      {/* Materials held by the order */}
+      {(materials.length > 0 || order.status === "in_progress") && (
+        <Card className="mt-4">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base">Materials Issued</CardTitle>
+            {order.status === "in_progress" && (
+              <div className="flex gap-1.5">
+                <MaterialDialog
+                  mode="issue"
+                  orderId={order.id}
+                  items={issuableItems.map((i) => ({ ...i, max: null }))}
+                />
+                <MaterialDialog
+                  mode="return"
+                  orderId={order.id}
+                  items={materials
+                    .filter((m) => m.qty > 1e-9)
+                    .map((m) => ({ id: m.itemId, name: m.itemName, uom: m.uom, max: m.qty }))}
+                />
+              </div>
+            )}
+          </CardHeader>
+          <CardContent>
+            {materials.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Nothing issued yet.</p>
+            ) : (
+              <div className="space-y-1 text-sm">
+                {materials.map((m) => (
+                  <div key={m.itemId} className="flex justify-between gap-3">
+                    <span>{m.itemName}</span>
+                    <span className="font-mono">
+                      {fmtQty(m.qty)} {m.uom}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Reading log */}
       {readings.length > 0 && (
         <Card className="mt-4">
@@ -283,6 +353,13 @@ export function OrderDetailView({
                   </span>
                   <span className="text-xs text-muted-foreground">by {r.recordedByName}</span>
                   {r.notes && <span className="text-xs text-muted-foreground">— {r.notes}</span>}
+                  {r.isDeviation && <Badge variant="destructive" className="text-[10px]">Deviation</Badge>}
+                  {canEditReading(r) && (
+                    <span className="ml-auto flex gap-0.5">
+                      <EditReadingDialog reading={r} />
+                      <DeleteReadingButton readingId={r.id} label={`${r.parameter} ${r.value}${r.unit ?? ""}`} />
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
@@ -290,6 +367,259 @@ export function OrderDetailView({
         </Card>
       )}
     </div>
+  );
+}
+
+function EditOrderDialog({
+  order,
+  options,
+}: {
+  order: OrderDetail["order"];
+  options: EditOptions;
+}) {
+  return (
+    <FormDialog
+      title={`Edit ${order.orderNo}`}
+      action={updateProductionOrder}
+      submitLabel="Save changes"
+      trigger={
+        <Button size="sm" variant="outline">
+          <Pencil className="mr-1 h-4 w-4" /> Edit
+        </Button>
+      }
+    >
+      <EditOrderFields order={order} options={options} />
+    </FormDialog>
+  );
+}
+
+// Defaults are frozen when the dialog content mounts (it remounts on every
+// open). Otherwise the revalidate after a save changes defaultValue under a
+// still-open uncontrolled field — the same Base UI warning QtyInput avoids.
+function EditOrderFields({ order: live, options }: { order: OrderDetail["order"]; options: EditOptions }) {
+  const [order] = useState(live);
+  return (
+    <>
+      <input type="hidden" name="orderId" value={order.id} />
+      <p className="text-sm text-muted-foreground">Product: {order.productName} (can&apos;t be changed)</p>
+      <div className="space-y-2">
+        <Label htmlFor="eo-formula">Formula</Label>
+        <NativeSelect id="eo-formula" name="formulaId" defaultValue={order.formulaId} required>
+          {options.formulas.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}
+            </option>
+          ))}
+        </NativeSelect>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor="eo-template">Workflow</Label>
+        <NativeSelect id="eo-template" name="templateId" defaultValue={order.templateId} required>
+          {options.templates.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </NativeSelect>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-2">
+          <Label htmlFor="eo-qty">Target quantity</Label>
+          <Input id="eo-qty" name="targetQty" type="number" min={0} step="any" required defaultValue={order.targetQty} />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="eo-wh">Warehouse</Label>
+          <NativeSelect id="eo-wh" name="warehouseId" defaultValue={order.warehouseId} required>
+            {options.warehouses.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-2">
+          <Label htmlFor="eo-supervisor">Supervisor</Label>
+          <NativeSelect id="eo-supervisor" name="supervisorId" defaultValue={order.supervisorId} required>
+            {options.supervisors.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name}
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="eo-shift">Shift</Label>
+          <NativeSelect id="eo-shift" name="shift" defaultValue={order.shift}>
+            <option value="general">General</option>
+            <option value="day">Day</option>
+            <option value="night">Night</option>
+          </NativeSelect>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-2">
+          <Label htmlFor="eo-start">Planned start</Label>
+          <Input id="eo-start" name="plannedStart" type="date" defaultValue={order.plannedStart ?? ""} />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="eo-end">Planned end</Label>
+          <Input id="eo-end" name="plannedEnd" type="date" defaultValue={order.plannedEnd ?? ""} />
+        </div>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor="eo-remarks">Remarks</Label>
+        <Textarea id="eo-remarks" name="remarks" rows={2} defaultValue={order.remarks ?? ""} />
+      </div>
+    </>
+  );
+}
+
+function MaterialDialog({
+  mode,
+  orderId,
+  items,
+}: {
+  mode: "issue" | "return";
+  orderId: number;
+  items: { id: number; name: string; uom: string; max: number | null }[];
+}) {
+  const [itemId, setItemId] = useState<number>(items[0]?.id ?? 0);
+  const selected = items.find((i) => i.id === itemId) ?? items[0];
+  const issue = mode === "issue";
+  return (
+    <FormDialog
+      title={issue ? "Issue more material" : "Return unused material"}
+      action={issue ? issueExtraMaterial : returnUnusedMaterial}
+      submitLabel={issue ? "Issue" : "Return"}
+      trigger={
+        <Button size="sm" variant="outline" disabled={items.length === 0}>
+          {issue ? <PackagePlus className="mr-1 h-4 w-4" /> : <Undo2 className="mr-1 h-4 w-4" />}
+          {issue ? "Issue more" : "Return unused"}
+        </Button>
+      }
+    >
+      <input type="hidden" name="orderId" value={orderId} />
+      <div className="space-y-2">
+        <Label htmlFor={`mat-${mode}-item`}>Item</Label>
+        <NativeSelect
+          id={`mat-${mode}-item`}
+          name="itemId"
+          value={selected?.id ?? ""}
+          onChange={(e) => setItemId(Number(e.target.value))}
+          required
+        >
+          {items.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.name}
+              {i.max !== null ? ` (${fmtQty(i.max)} ${i.uom} issued)` : ""}
+            </option>
+          ))}
+        </NativeSelect>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor={`mat-${mode}-qty`}>Quantity{selected ? ` (${selected.uom})` : ""}</Label>
+        <Input
+          id={`mat-${mode}-qty`}
+          name="qty"
+          type="number"
+          min={0}
+          step="any"
+          max={selected?.max ?? undefined}
+          required
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {issue
+          ? "Issued oldest-lot-first (FIFO) from this order's warehouse, like Start."
+          : "Goes back to the lots this order took it from, newest lot first."}
+      </p>
+    </FormDialog>
+  );
+}
+
+function EditReadingDialog({ reading }: { reading: OrderDetail["readings"][number] }) {
+  return (
+    <FormDialog
+      title={`Correct ${reading.parameter} reading`}
+      action={updateReading}
+      submitLabel="Save"
+      trigger={
+        <Button size="sm" variant="ghost" className="h-6 w-6 p-0" aria-label="Edit reading">
+          <Pencil className="h-3.5 w-3.5" />
+        </Button>
+      }
+    >
+      <EditReadingFields reading={reading} />
+    </FormDialog>
+  );
+}
+
+// Frozen at mount for the same reason as EditOrderFields.
+function EditReadingFields({ reading: live }: { reading: OrderDetail["readings"][number] }) {
+  const [reading] = useState(live);
+  return (
+    <>
+      <input type="hidden" name="readingId" value={reading.id} />
+      <div className="space-y-2">
+        <Label htmlFor={`er-value-${reading.id}`}>Value{reading.unit ? ` (${reading.unit})` : ""}</Label>
+        <Input id={`er-value-${reading.id}`} name="value" type="number" step="any" required defaultValue={reading.value} />
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor={`er-notes-${reading.id}`}>Notes</Label>
+        <Textarea id={`er-notes-${reading.id}`} name="notes" rows={2} defaultValue={reading.notes ?? ""} />
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="isDeviation" defaultChecked={reading.isDeviation} /> Flag as deviation
+      </label>
+    </>
+  );
+}
+
+function DeleteReadingButton({ readingId, label }: { readingId: number; label: string }) {
+  const [open, setOpen] = useState(false);
+  const [pending, startTransition] = useTransition();
+  function confirm() {
+    startTransition(async () => {
+      const result = await deleteReading(readingId);
+      if (result.ok) {
+        toast.success("Reading deleted");
+        setOpen(false);
+      } else {
+        toast.error(result.error ?? "Failed");
+      }
+    });
+  }
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger
+        render={
+          <span>
+            <Button size="sm" variant="ghost" className="h-6 w-6 p-0" aria-label="Delete reading">
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          </span>
+        }
+        nativeButton={false}
+      />
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Delete reading?</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground">
+          {label} will be removed. The deletion is kept in the audit log.
+        </p>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+            Keep
+          </Button>
+          <Button variant="destructive" onClick={confirm} disabled={pending}>
+            {pending ? "Deleting…" : "Delete"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

@@ -10,6 +10,8 @@ import {
   users,
   batches,
   productionRequests,
+  inventoryTransactions,
+  items,
 } from "@/db/schema";
 
 // Pending sales-handoff requests from CRM (see D:\urvar-erp's Phase 4
@@ -84,6 +86,11 @@ export async function getOrderDetail(orderId: number) {
         startedAt: productionOrders.startedAt,
         completedAt: productionOrders.completedAt,
         createdAt: productionOrders.createdAt,
+        productId: productionOrders.productId,
+        formulaId: productionOrders.formulaId,
+        templateId: productionOrders.templateId,
+        warehouseId: productionOrders.warehouseId,
+        supervisorId: productionOrders.supervisorId,
         productName: products.name,
         formulaName: formulas.name,
         warehouseName: warehouses.name,
@@ -110,6 +117,8 @@ export async function getOrderDetail(orderId: number) {
       notes: stageReadings.notes,
       isDeviation: stageReadings.isDeviation,
       recordedAt: stageReadings.recordedAt,
+      recordedBy: stageReadings.recordedBy,
+      bedId: stageReadings.bedId,
       recordedByName: users.name,
     })
     .from(stageReadings)
@@ -126,7 +135,26 @@ export async function getOrderDetail(orderId: number) {
       .where(eq(batches.orderId, orderId))
   )[0];
 
-  return { order, stages, readings, batch: batch ?? null };
+  // Net material held by the order per item (issues incl. extra issues,
+  // minus returns) — what "Return unused" can give back.
+  const materials = await db
+    .select({
+      itemId: inventoryTransactions.itemId,
+      itemName: items.name,
+      uom: items.uom,
+      qty: sql<number>`-sum(${inventoryTransactions.qty})`.mapWith(Number),
+    })
+    .from(inventoryTransactions)
+    .innerJoin(items, eq(inventoryTransactions.itemId, items.id))
+    .where(
+      sql`${inventoryTransactions.type} IN ('issue_to_production', 'return_from_production')
+          AND ${inventoryTransactions.refType} = 'production_order'
+          AND ${inventoryTransactions.refId} = ${orderId}`
+    )
+    .groupBy(inventoryTransactions.itemId, items.name, items.uom)
+    .orderBy(asc(items.name));
+
+  return { order, stages, readings, materials, batch: batch ?? null };
 }
 
 export type OrderRow = Awaited<ReturnType<typeof getOrders>>[number];

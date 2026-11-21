@@ -9,6 +9,7 @@ import {
   batches,
   products,
   users,
+  purchaseOrders,
 } from "@/db/schema";
 
 // Total stock per item per warehouse (sums across lots/batches)
@@ -207,6 +208,34 @@ export async function getAgingStock() {
     .sort((a, b) => b.ageDays - a.ageDays);
 }
 
+// Recent goods receipts (one lot each) for the Receipts tab. `movedOut` is
+// true once anything other than the receipt itself has touched the lot —
+// from then on it can no longer be voided, only adjusted.
+export async function getRecentReceipts(limit = 200) {
+  return db
+    .select({
+      id: lots.id,
+      lotNo: lots.lotNo,
+      itemName: items.name,
+      supplierName: lots.supplierName,
+      receivedQty: lots.receivedQty,
+      uom: lots.uom,
+      receivedDate: lots.receivedDate,
+      vehicleNo: lots.vehicleNo,
+      poNo: purchaseOrders.poNo,
+      voidedAt: lots.voidedAt,
+      voidReason: lots.voidReason,
+      movedOut: sql<boolean>`EXISTS (SELECT 1 FROM inventory_transactions t
+        WHERE t.lot_id = ${lots.id} AND t.type <> 'goods_receipt')`,
+    })
+    .from(lots)
+    .innerJoin(items, eq(lots.itemId, items.id))
+    .leftJoin(purchaseOrders, eq(lots.poId, purchaseOrders.id))
+    .orderBy(desc(lots.id))
+    .limit(limit);
+}
+
+export type ReceiptRow = Awaited<ReturnType<typeof getRecentReceipts>>[number];
 export type StockRow = Awaited<ReturnType<typeof getStockOverview>>[number];
 export type TransactionRow = Awaited<ReturnType<typeof getRecentTransactions>>[number];
 export type AvailableBatchRow = Awaited<ReturnType<typeof getAvailableBatches>>[number];

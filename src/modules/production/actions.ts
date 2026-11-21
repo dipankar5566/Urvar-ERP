@@ -17,6 +17,7 @@ import {
   batchInputs,
   orderBeds,
   inventoryTransactions,
+  lots,
 } from "@/db/schema";
 import { requireUser } from "@/lib/session";
 import { postTransaction, writeAudit } from "@/lib/ledger";
@@ -292,15 +293,28 @@ export async function recordReading(formData: FormData): Promise<ActionResult> {
       turning: "count",
     };
 
-    await db.insert(stageReadings).values({
-      orderStageId: data.stageId,
-      bedId: assignedBedIds.length > 0 ? data.bedId : null,
-      parameter: data.parameter,
-      value: data.value,
-      unit: data.unit || defaultUnits[data.parameter] || null,
-      notes: data.notes,
-      isDeviation: data.isDeviation,
-      recordedBy: user.id,
+    const reading = (
+      await db
+        .insert(stageReadings)
+        .values({
+          orderStageId: data.stageId,
+          bedId: assignedBedIds.length > 0 ? data.bedId : null,
+          parameter: data.parameter,
+          value: data.value,
+          unit: data.unit || defaultUnits[data.parameter] || null,
+          notes: data.notes,
+          isDeviation: data.isDeviation,
+          recordedBy: user.id,
+        })
+        .returning()
+    )[0];
+
+    await writeAudit(db, {
+      actorId: user.id,
+      action: "stage_reading.create",
+      entity: "stage_readings",
+      entityId: reading.id,
+      after: reading,
     });
 
     revalidatePath("/production");
@@ -388,36 +402,18 @@ export async function completeProductionOrder(formData: FormData): Promise<Actio
         .returning()
     )[0];
 
-      // Traceability: everything issued to this order becomes a batch input.
-      // uom is added to GROUP BY alongside item/lot (Postgres requires every
-      // selected column to be grouped or aggregated, unlike SQLite) — safe
-      // since uom is functionally determined by itemId.
-    const issued = await db
-      .select({
-        itemId: inventoryTransactions.itemId,
-        lotId: inventoryTransactions.lotId,
-        qty: sql<number>`sum(${inventoryTransactions.qty})`,
-        uom: inventoryTransactions.uom,
-      })
-      .from(inventoryTransactions)
-      .where(
-        and(
-          eq(inventoryTransactions.type, "issue_to_production"),
-          eq(inventoryTransactions.refType, "production_order"),
-          eq(inventoryTransactions.refId, order.id)
-        )
-      )
-      .groupBy(inventoryTransactions.itemId, inventoryTransactions.lotId, inventoryTransactions.uom);
-
-    const inputRows = issued
-      .filter((i) => i.lotId !== null)
-      .map((i) => ({
-        batchId: batch.id,
-        lotId: i.lotId!,
-        itemId: i.itemId,
-        qtyConsumed: -i.qty,
-        uom: i.uom as "kg" | "ton" | "bag" | "litre" | "nos" | "tractor" | "roll",
-      }));
+    // Traceability: the net consumed per lot (issues, including extra issues,
+    // minus any unused material returned) becomes a batch input. Summed
+    // across zones — batch_inputs is per lot.
+    const consumedByLot = new Map<number, { itemId: number; uom: (typeof inventoryTransactions.$inferSelect)["uom"]; qty: number }>();
+    for (const row of await outstandingIssues(order.id)) {
+      if (row.lotId === null) continue;
+      const prev = consumedByLot.get(row.lotId);
+      consumedByLot.set(row.lotId, { itemId: row.itemId, uom: row.uom, qty: (prev?.qty ?? 0) + row.qty });
+    }
+    const inputRows = [...consumedByLot]
+      .filter(([, c]) => c.qty > 1e-9)
+      .map(([lotId, c]) => ({ batchId: batch.id, lotId, itemId: c.itemId, qtyConsumed: c.qty, uom: c.uom }));
     if (inputRows.length > 0) {
       await db.insert(batchInputs).values(inputRows);
     }
@@ -470,6 +466,40 @@ export async function completeProductionOrder(formData: FormData): Promise<Actio
   }
 }
 
+// ---------- Net material still issued to an order ----------
+
+// Issues minus returns per item/lot/zone — what the order is actually
+// holding. Positive qty = still out on the order. Shared by cancel, return
+// unused, and Complete's batch traceability. Not exported: in a "use server"
+// module every export becomes a callable action.
+async function outstandingIssues(orderId: number, itemId?: number) {
+  return db
+    .select({
+      itemId: inventoryTransactions.itemId,
+      warehouseId: inventoryTransactions.warehouseId,
+      zoneId: inventoryTransactions.zoneId,
+      lotId: inventoryTransactions.lotId,
+      uom: inventoryTransactions.uom,
+      qty: sql<number>`-sum(${inventoryTransactions.qty})`.mapWith(Number),
+    })
+    .from(inventoryTransactions)
+    .where(
+      and(
+        inArray(inventoryTransactions.type, ["issue_to_production", "return_from_production"]),
+        eq(inventoryTransactions.refType, "production_order"),
+        eq(inventoryTransactions.refId, orderId),
+        itemId === undefined ? undefined : eq(inventoryTransactions.itemId, itemId)
+      )
+    )
+    .groupBy(
+      inventoryTransactions.itemId,
+      inventoryTransactions.warehouseId,
+      inventoryTransactions.zoneId,
+      inventoryTransactions.lotId,
+      inventoryTransactions.uom
+    );
+}
+
 // ---------- Cancel order: return issued materials ----------
 
 // Allowed from draft (a failed Start can still have left a partial issue)
@@ -492,30 +522,7 @@ export async function cancelProductionOrder(orderId: number): Promise<ActionResu
       return { ok: false, error: `Order is ${order.status} and can no longer be cancelled` };
     }
 
-    const outstanding = await db
-      .select({
-        itemId: inventoryTransactions.itemId,
-        warehouseId: inventoryTransactions.warehouseId,
-        zoneId: inventoryTransactions.zoneId,
-        lotId: inventoryTransactions.lotId,
-        uom: inventoryTransactions.uom,
-        qty: sql<number>`-sum(${inventoryTransactions.qty})`.mapWith(Number),
-      })
-      .from(inventoryTransactions)
-      .where(
-        and(
-          inArray(inventoryTransactions.type, ["issue_to_production", "return_from_production"]),
-          eq(inventoryTransactions.refType, "production_order"),
-          eq(inventoryTransactions.refId, order.id)
-        )
-      )
-      .groupBy(
-        inventoryTransactions.itemId,
-        inventoryTransactions.warehouseId,
-        inventoryTransactions.zoneId,
-        inventoryTransactions.lotId,
-        inventoryTransactions.uom
-      );
+    const outstanding = await outstandingIssues(order.id);
 
     const returned: { itemId: number; lotId: number | null; zoneId: number | null; qty: number }[] = [];
     for (const row of outstanding) {
@@ -555,6 +562,319 @@ export async function cancelProductionOrder(orderId: number): Promise<ActionResu
     revalidatePath("/production");
     revalidatePath("/inventory");
     revalidatePath("/dashboard");
+    revalidatePath("/layout-map");
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// ---------- Issue extra material to an in-progress order ----------
+
+const materialSchema = z.object({
+  orderId: z.coerce.number().int().positive(),
+  itemId: z.coerce.number().int().positive("Item is required"),
+  qty: z.coerce.number().positive("Quantity must be positive"),
+});
+
+// Real consumption rarely matches the formula exactly. Extra material is
+// issued FIFO from the order's warehouse, exactly like Start, and counts
+// toward the batch's traced material cost at Complete.
+export async function issueExtraMaterial(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    const data = materialSchema.parse(Object.fromEntries(formData));
+
+    const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, data.orderId)))[0];
+    if (!order) return { ok: false, error: "Order not found" };
+    if (order.status !== "in_progress") return { ok: false, error: "Materials can only be issued to an order in progress" };
+    const item = (await db.select().from(items).where(eq(items.id, data.itemId)))[0];
+    if (!item) return { ok: false, error: "Item not found" };
+    if (item.category === "finished_good") return { ok: false, error: "Finished goods can't be issued to production" };
+
+    // Read-only; throws a shortage error before anything is posted.
+    const picks = await pickFifoLots(db, item.id, order.warehouseId, data.qty);
+    for (const pick of picks) {
+      await postTransaction(db, {
+        type: "issue_to_production",
+        itemId: item.id,
+        warehouseId: order.warehouseId,
+        zoneId: pick.zoneId,
+        lotId: pick.lotId,
+        qty: -pick.qty,
+        uom: item.uom,
+        refType: "production_order",
+        refId: order.id,
+        reason: "Extra issue",
+        userId: user.id,
+      });
+    }
+
+    await writeAudit(db, {
+      actorId: user.id,
+      action: "production_order.issue_extra",
+      entity: "production_orders",
+      entityId: order.id,
+      after: { itemId: item.id, qty: data.qty, picks },
+    });
+
+    revalidatePath(`/production/${order.id}`);
+    revalidatePath("/inventory");
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// ---------- Return unused material from an in-progress order ----------
+
+// Returns go back to the lots the order actually holds, newest-received lot
+// first (loose stock before any lot), so the oldest stock stays the stock
+// that was consumed — consistent with FIFO issue.
+export async function returnUnusedMaterial(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    const data = materialSchema.parse(Object.fromEntries(formData));
+
+    const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, data.orderId)))[0];
+    if (!order) return { ok: false, error: "Order not found" };
+    if (order.status !== "in_progress") return { ok: false, error: "Materials can only be returned from an order in progress" };
+    const item = (await db.select().from(items).where(eq(items.id, data.itemId)))[0];
+    if (!item) return { ok: false, error: "Item not found" };
+
+    const held = (await outstandingIssues(order.id, item.id)).filter((r) => r.qty > 1e-9);
+    const totalHeld = held.reduce((s, r) => s + r.qty, 0);
+    if (data.qty > totalHeld + 1e-9) {
+      return {
+        ok: false,
+        error: `Only ${Number(totalHeld.toFixed(3))} ${item.uom} of ${item.name} is issued to this order`,
+      };
+    }
+
+    const lotIds = held.map((r) => r.lotId).filter((id): id is number => id !== null);
+    const lotRows = lotIds.length
+      ? await db.select({ id: lots.id, receivedDate: lots.receivedDate }).from(lots).where(inArray(lots.id, lotIds))
+      : [];
+    const received = new Map(lotRows.map((l) => [l.id, l.receivedDate]));
+    held.sort((a, b) => {
+      if (a.lotId === null) return -1;
+      if (b.lotId === null) return 1;
+      return (received.get(b.lotId) ?? "").localeCompare(received.get(a.lotId) ?? "") || b.lotId - a.lotId;
+    });
+
+    let remaining = data.qty;
+    const returned: { lotId: number | null; zoneId: number | null; qty: number }[] = [];
+    for (const row of held) {
+      if (remaining <= 1e-9) break;
+      const take = Math.min(remaining, row.qty);
+      await postTransaction(db, {
+        type: "return_from_production",
+        itemId: item.id,
+        warehouseId: row.warehouseId,
+        zoneId: row.zoneId,
+        lotId: row.lotId,
+        qty: take,
+        uom: row.uom,
+        refType: "production_order",
+        refId: order.id,
+        reason: "Unused material returned",
+        userId: user.id,
+      });
+      returned.push({ lotId: row.lotId, zoneId: row.zoneId, qty: take });
+      remaining -= take;
+    }
+
+    await writeAudit(db, {
+      actorId: user.id,
+      action: "production_order.return_unused",
+      entity: "production_orders",
+      entityId: order.id,
+      after: { itemId: item.id, qty: data.qty, returned },
+    });
+
+    revalidatePath(`/production/${order.id}`);
+    revalidatePath("/inventory");
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// ---------- Edit a draft order ----------
+
+const updateOrderSchema = orderSchema.omit({ productId: true }).extend({
+  orderId: z.coerce.number().int().positive(),
+});
+
+// Everything but the product is editable while the order is a draft.
+// Changing the workflow rebuilds the (still untouched) stages — refused if
+// any reading was already logged against them. A draft holds no material
+// unless a Start failed part-way, so the warehouse can't change while any is
+// still held (cancel to return it first).
+export async function updateProductionOrder(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    const data = updateOrderSchema.parse(Object.fromEntries(formData));
+
+    const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, data.orderId)))[0];
+    if (!order) return { ok: false, error: "Order not found" };
+    if (order.status !== "draft") return { ok: false, error: "Only draft orders can be edited" };
+
+    const formula = (await db.select().from(formulas).where(eq(formulas.id, data.formulaId)))[0];
+    if (!formula || formula.productId !== order.productId) {
+      return { ok: false, error: "Formula does not belong to this order's product" };
+    }
+
+    if (data.warehouseId !== order.warehouseId && (await outstandingIssues(order.id)).some((r) => r.qty > 1e-9)) {
+      return {
+        ok: false,
+        error: "Material is still issued to this order from its current warehouse — cancel the order to return it instead",
+      };
+    }
+
+    // Validate the stage rebuild before the first write (no transaction).
+    const templateChanged = data.templateId !== order.templateId;
+    let templateStages: (typeof workflowTemplateStages.$inferSelect)[] = [];
+    if (templateChanged) {
+      templateStages = await db
+        .select()
+        .from(workflowTemplateStages)
+        .where(eq(workflowTemplateStages.templateId, data.templateId))
+        .orderBy(asc(workflowTemplateStages.seq));
+      if (templateStages.length === 0) return { ok: false, error: "Selected workflow has no stages" };
+      const readingCount = (
+        await db
+          .select({ n: sql<number>`count(*)`.mapWith(Number) })
+          .from(stageReadings)
+          .innerJoin(orderStages, eq(stageReadings.orderStageId, orderStages.id))
+          .where(eq(orderStages.orderId, order.id))
+      )[0].n;
+      if (readingCount > 0) {
+        return { ok: false, error: "Readings exist on this order's stages — the workflow can't be changed" };
+      }
+    }
+
+    const changes = {
+      formulaId: data.formulaId,
+      templateId: data.templateId,
+      warehouseId: data.warehouseId,
+      targetQty: data.targetQty,
+      uom: formula.outputUom,
+      supervisorId: data.supervisorId,
+      shift: data.shift,
+      plannedStart: data.plannedStart || null,
+      plannedEnd: data.plannedEnd || null,
+      remarks: data.remarks || null,
+    };
+    await db.update(productionOrders).set(changes).where(eq(productionOrders.id, order.id));
+
+    if (templateChanged) {
+      await db.delete(orderStages).where(eq(orderStages.orderId, order.id));
+      await db.insert(orderStages).values(
+        templateStages.map((s) => ({ orderId: order.id, seq: s.seq, name: s.name, requiresReadings: s.requiresReadings }))
+      );
+    }
+
+    await writeAudit(db, {
+      actorId: user.id,
+      action: "production_order.update",
+      entity: "production_orders",
+      entityId: order.id,
+      before: Object.fromEntries(Object.keys(changes).map((k) => [k, order[k as keyof typeof order]])),
+      after: changes,
+    });
+
+    revalidatePath("/production");
+    revalidatePath(`/production/${order.id}`);
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// ---------- Correct / delete a stage reading ----------
+
+// Whoever recorded a reading may fix it while its stage is still in
+// progress; an admin may fix any reading at any time. Every change is
+// audited with before/after.
+type EditableReading =
+  | { error: string }
+  | { reading: typeof stageReadings.$inferSelect; stage: typeof orderStages.$inferSelect | undefined };
+
+async function loadEditableReading(
+  readingId: number,
+  user: { id: number; role: string }
+): Promise<EditableReading> {
+  const reading = (await db.select().from(stageReadings).where(eq(stageReadings.id, readingId)))[0];
+  if (!reading) return { error: "Reading not found" };
+  const stage = (await db.select().from(orderStages).where(eq(orderStages.id, reading.orderStageId)))[0];
+  if (user.role !== "admin") {
+    if (reading.recordedBy !== user.id) {
+      return { error: "Only the person who recorded this reading (or an admin) can change it" };
+    }
+    if (stage?.status !== "in_progress") {
+      return { error: "This stage is no longer in progress — ask an admin to correct the reading" };
+    }
+  }
+  return { reading, stage };
+}
+
+const updateReadingSchema = z.object({
+  readingId: z.coerce.number().int().positive(),
+  value: z.coerce.number(),
+  notes: z.string().trim().optional(),
+  isDeviation: z.coerce.boolean().default(false),
+});
+
+export async function updateReading(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    const raw = Object.fromEntries(formData);
+    raw.isDeviation = raw.isDeviation === "on" || raw.isDeviation === "true" ? "true" : "";
+    const data = updateReadingSchema.parse(raw);
+
+    const loaded = await loadEditableReading(data.readingId, user);
+    if (!("reading" in loaded)) return { ok: false, error: loaded.error };
+    const { reading, stage } = loaded;
+
+    const changes = { value: data.value, notes: data.notes || null, isDeviation: data.isDeviation };
+    await db.update(stageReadings).set(changes).where(eq(stageReadings.id, reading.id));
+    await writeAudit(db, {
+      actorId: user.id,
+      action: "stage_reading.update",
+      entity: "stage_readings",
+      entityId: reading.id,
+      before: { value: reading.value, notes: reading.notes, isDeviation: reading.isDeviation },
+      after: changes,
+    });
+
+    revalidatePath(`/production/${stage?.orderId}`);
+    revalidatePath("/layout-map");
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function deleteReading(readingId: number): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    const id = z.coerce.number().int().positive().parse(readingId);
+
+    const loaded = await loadEditableReading(id, user);
+    if (!("reading" in loaded)) return { ok: false, error: loaded.error };
+    const { reading, stage } = loaded;
+
+    await db.delete(stageReadings).where(eq(stageReadings.id, reading.id));
+    await writeAudit(db, {
+      actorId: user.id,
+      action: "stage_reading.delete",
+      entity: "stage_readings",
+      entityId: reading.id,
+      before: reading,
+    });
+
+    revalidatePath(`/production/${stage?.orderId}`);
     revalidatePath("/layout-map");
     return { ok: true };
   } catch (e) {

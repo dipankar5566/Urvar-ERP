@@ -4,7 +4,16 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { items, lots, batches, transfers, vendors, purchaseOrders, purchaseOrderLines } from "@/db/schema";
+import {
+  items,
+  lots,
+  batches,
+  transfers,
+  vendors,
+  purchaseOrders,
+  purchaseOrderLines,
+  inventoryTransactions,
+} from "@/db/schema";
 import { requireUser, requireAdmin } from "@/lib/session";
 import { atomic, postTransaction, writeAudit } from "@/lib/ledger";
 import { nextDocNumber } from "@/lib/numbering";
@@ -16,6 +25,10 @@ function fail(e: unknown): ActionResult {
 }
 
 // ---------- Goods Receipt ----------
+
+// Fraction over a PO line's ordered qty a receipt may go. Mirrored as a hint
+// in the receipt dialog; keep the two in step.
+const OVER_RECEIPT_TOLERANCE = 0.1;
 
 const receiptSchema = z.object({
   itemId: z.coerce.number().min(1, "Item is required"),
@@ -66,6 +79,19 @@ export async function createGoodsReceipt(formData: FormData): Promise<ActionResu
         };
       }
       vendorId = po.vendorId;
+
+      // Up to 10% over the ordered quantity is accepted (load / weighbridge
+      // variance); beyond that the receipt is refused.
+      const maxReceivable = poLine.qty * (1 + OVER_RECEIPT_TOLERANCE) - poLine.receivedQty;
+      if (data.qty > maxReceivable + 1e-9) {
+        return {
+          ok: false,
+          error:
+            `Receipt exceeds ${po.poNo} by more than ${OVER_RECEIPT_TOLERANCE * 100}% — ordered ` +
+            `${poLine.qty}, already received ${poLine.receivedQty}, at most ` +
+            `${Math.max(0, Number(maxReceivable.toFixed(3)))} ${item.uom} more can be received`,
+        };
+      }
     }
 
     let vendor: typeof vendors.$inferSelect | undefined;
@@ -145,6 +171,96 @@ export async function createGoodsReceipt(formData: FormData): Promise<ActionResu
 
     revalidatePath("/inventory");
     revalidatePath("/procurement");
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// ---------- Void Goods Receipt (admin only) ----------
+
+const voidSchema = z.object({
+  lotId: z.coerce.number().int().positive(),
+  reason: z.string().trim().min(5, "A reason is required (min 5 characters)"),
+});
+
+// Undoes a wrong receipt while nothing has moved out of the lot yet: the
+// lot's only ledger entry must still be its goods_receipt. Reverses the
+// stock (goods_receipt_void), rolls back the PO line's received qty and
+// recomputes the PO status, and marks the lot voided — never deleted.
+export async function voidGoodsReceipt(formData: FormData): Promise<ActionResult> {
+  try {
+    const admin = await requireAdmin();
+    const data = voidSchema.parse(Object.fromEntries(formData));
+
+    await atomic(async (tx) => {
+      const lot = (await tx.select().from(lots).where(eq(lots.id, data.lotId)).for("update"))[0];
+      if (!lot) throw new Error("Lot not found");
+      if (lot.voidedAt) throw new Error(`${lot.lotNo} is already voided`);
+
+      const movements = await tx.select().from(inventoryTransactions).where(eq(inventoryTransactions.lotId, lot.id));
+      const receipt = movements.find((m) => m.type === "goods_receipt");
+      if (!receipt) throw new Error(`No goods receipt entry found for ${lot.lotNo}`);
+      if (movements.length > 1) {
+        throw new Error(
+          `${lot.lotNo} has already been used (issued, transferred or adjusted) — correct it with a stock adjustment instead`
+        );
+      }
+
+      await postTransaction(tx, {
+        type: "goods_receipt_void",
+        itemId: receipt.itemId,
+        warehouseId: receipt.warehouseId,
+        zoneId: receipt.zoneId,
+        lotId: lot.id,
+        qty: -receipt.qty,
+        uom: receipt.uom,
+        refType: "lot",
+        refId: lot.id,
+        reason: data.reason,
+        userId: admin.id,
+      });
+
+      if (lot.poLineId) {
+        const line = (await tx.select().from(purchaseOrderLines).where(eq(purchaseOrderLines.id, lot.poLineId)))[0];
+        const po = line && (await tx.select().from(purchaseOrders).where(eq(purchaseOrders.id, line.poId)))[0];
+        if (line && po) {
+          const siblings = await tx.select().from(purchaseOrderLines).where(eq(purchaseOrderLines.poId, po.id));
+          const wasFullyReceived = siblings.every((l) => l.receivedQty >= l.qty - 1e-9);
+          const newReceived = Math.max(0, line.receivedQty - lot.receivedQty);
+          await tx.update(purchaseOrderLines).set({ receivedQty: newReceived }).where(eq(purchaseOrderLines.id, line.id));
+
+          // A PO closed by being fully received reopens; one an admin closed
+          // short on purpose (closePurchaseOrder) stays closed.
+          const reopen = po.status === "closed" && wasFullyReceived;
+          if (po.status === "partially_received" || reopen) {
+            const after = siblings.map((l) => (l.id === line.id ? { ...l, receivedQty: newReceived } : l));
+            const nextStatus = after.some((l) => l.receivedQty > 1e-9) ? "partially_received" : "approved";
+            if (nextStatus !== po.status) {
+              await tx.update(purchaseOrders).set({ status: nextStatus }).where(eq(purchaseOrders.id, po.id));
+            }
+          }
+        }
+      }
+
+      await tx
+        .update(lots)
+        .set({ voidedAt: new Date().toISOString(), voidedBy: admin.id, voidReason: data.reason })
+        .where(eq(lots.id, lot.id));
+
+      await writeAudit(tx, {
+        actorId: admin.id,
+        action: "inventory.goods_receipt_void",
+        entity: "lots",
+        entityId: lot.id,
+        before: { lotNo: lot.lotNo, receivedQty: lot.receivedQty, poLineId: lot.poLineId },
+        after: { voided: true, reason: data.reason },
+      });
+    });
+
+    revalidatePath("/inventory");
+    revalidatePath("/procurement");
+    revalidatePath("/quality");
     return { ok: true };
   } catch (e) {
     return fail(e);

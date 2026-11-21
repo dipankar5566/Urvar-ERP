@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   lots,
@@ -31,6 +31,8 @@ export async function getLotsForInspection() {
     })
     .from(lots)
     .innerJoin(items, eq(lots.itemId, items.id))
+    // Voided receipts never physically arrived — nothing to inspect.
+    .where(isNull(lots.voidedAt))
     .orderBy(desc(lots.id));
 }
 

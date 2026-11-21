@@ -38,6 +38,7 @@ export async function recordLotInspection(formData: FormData): Promise<ActionRes
 
     const lot = (await db.select().from(lots).where(eq(lots.id, data.lotId)))[0];
     if (!lot) return { ok: false, error: "Lot not found" };
+    if (lot.voidedAt) return { ok: false, error: `${lot.lotNo} was voided — nothing to inspect` };
 
     await atomic(async (tx) => {
       await tx

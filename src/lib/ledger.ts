@@ -9,6 +9,7 @@ import { and, eq, isNull } from "drizzle-orm";
 export type LedgerEntry = {
   type:
     | "goods_receipt"
+    | "goods_receipt_void"
     | "issue_to_production"
     | "return_from_production"
     | "issue_to_bed_maintenance"

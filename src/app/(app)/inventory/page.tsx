@@ -9,6 +9,7 @@ import {
   getExpiringBatches,
   getAgingStock,
   getStockTrend,
+  getRecentReceipts,
 } from "@/modules/inventory/queries";
 import { getOpenPOLines } from "@/modules/procurement/queries";
 import { InventoryView } from "./inventory-view";
@@ -26,6 +27,7 @@ export default async function InventoryPage() {
   const aging = await getAgingStock();
   const openPOLines = await getOpenPOLines();
   const stockTrend = await getStockTrend();
+  const receipts = await getRecentReceipts();
 
   return (
     <InventoryView
@@ -40,6 +42,7 @@ export default async function InventoryPage() {
       aging={aging}
       openPOLines={openPOLines}
       stockTrend={stockTrend}
+      receipts={receipts}
     />
   );
 }

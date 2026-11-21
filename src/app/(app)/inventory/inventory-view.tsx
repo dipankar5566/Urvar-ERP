@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, SlidersHorizontal, AlertTriangle, Download, ArrowLeftRight } from "lucide-react";
+import { Plus, SlidersHorizontal, AlertTriangle, Download, ArrowLeftRight, Undo2 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Table,
@@ -17,7 +17,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { FormDialog, NativeSelect } from "@/components/form-dialog";
-import { createGoodsReceipt, createAdjustment, createTransfer } from "@/modules/inventory/actions";
+import {
+  createGoodsReceipt,
+  createAdjustment,
+  createTransfer,
+  voidGoodsReceipt,
+} from "@/modules/inventory/actions";
 import { categoryLabel, type Item, type Warehouse, type WarehouseZone } from "@/modules/masters/types";
 import type {
   StockRow,
@@ -27,6 +32,7 @@ import type {
   AgingRow,
   AgingBucket,
   StockTrend,
+  ReceiptRow,
 } from "@/modules/inventory/queries";
 import { StockTrendCard } from "./stock-trend-card";
 import type { OpenPOLineRow } from "@/modules/procurement/queries";
@@ -36,6 +42,7 @@ import { fmtQty } from "@/lib/format";
 
 const TXN_LABELS: Record<string, string> = {
   goods_receipt: "Goods Receipt",
+  goods_receipt_void: "Receipt Voided",
   issue_to_production: "Issue to Production",
   return_from_production: "Return from Production",
   issue_to_bed_maintenance: "Bed Maintenance",
@@ -64,6 +71,7 @@ export function InventoryView({
   aging,
   openPOLines,
   stockTrend,
+  receipts,
 }: {
   user: SessionUser;
   stock: StockRow[];
@@ -76,6 +84,7 @@ export function InventoryView({
   aging: AgingRow[];
   openPOLines: OpenPOLineRow[];
   stockTrend: StockTrend;
+  receipts: ReceiptRow[];
 }) {
   const receivableItems = items.filter((i) => i.category !== "finished_good" && i.active);
   const now = new Date();
@@ -181,6 +190,7 @@ export function InventoryView({
         <TabsList>
           <TabsTrigger value="stock">Stock</TabsTrigger>
           <TabsTrigger value="ledger">Ledger</TabsTrigger>
+          <TabsTrigger value="receipts">Receipts</TabsTrigger>
           <TabsTrigger value="expiry">
             Expiry
             {alertCount > 0 && (
@@ -289,6 +299,77 @@ export function InventoryView({
                       {fmtQty(t.qty)} {t.uom}
                     </TableCell>
                     <TableCell className="text-sm">{t.userName}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="receipts" className="mt-4">
+          <div className="overflow-x-auto rounded-lg border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Lot</TableHead>
+                  <TableHead>Received</TableHead>
+                  <TableHead>Item</TableHead>
+                  <TableHead>Supplier / PO</TableHead>
+                  <TableHead className="text-right">Qty</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {receipts.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
+                      No goods receipts yet.
+                    </TableCell>
+                  </TableRow>
+                )}
+                {receipts.map((r) => (
+                  <TableRow key={r.id} className={r.voidedAt ? "opacity-60" : undefined}>
+                    <TableCell className="font-mono text-sm">{r.lotNo}</TableCell>
+                    <TableCell className="whitespace-nowrap text-sm">{r.receivedDate}</TableCell>
+                    <TableCell className="font-medium">{r.itemName}</TableCell>
+                    <TableCell className="text-sm">
+                      {r.supplierName}
+                      {r.poNo && <span className="text-muted-foreground"> · {r.poNo}</span>}
+                    </TableCell>
+                    <TableCell className={`text-right font-mono ${r.voidedAt ? "line-through" : ""}`}>
+                      {fmtQty(r.receivedQty)} {r.uom}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {r.voidedAt ? (
+                        <Badge variant="outline" title={r.voidReason ?? undefined}>
+                          Voided
+                        </Badge>
+                      ) : user.role === "admin" && !r.movedOut ? (
+                        <FormDialog
+                          title={`Void ${r.lotNo}`}
+                          action={voidGoodsReceipt}
+                          submitLabel="Void receipt"
+                          trigger={
+                            <Button size="sm" variant="ghost">
+                              <Undo2 className="mr-1 h-4 w-4" /> Void
+                            </Button>
+                          }
+                        >
+                          <input type="hidden" name="lotId" value={r.id} />
+                          <p className="text-sm text-muted-foreground">
+                            Removes {fmtQty(r.receivedQty)} {r.uom} of {r.itemName} from stock
+                            {r.poNo ? ` and from the received quantity on ${r.poNo}` : ""}. The lot is
+                            kept and marked voided.
+                          </p>
+                          <div className="space-y-2">
+                            <Label htmlFor={`void-reason-${r.id}`}>Reason</Label>
+                            <Textarea id={`void-reason-${r.id}`} name="reason" required minLength={5} />
+                          </div>
+                        </FormDialog>
+                      ) : r.movedOut ? (
+                        <span className="text-xs text-muted-foreground">In use</span>
+                      ) : null}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -558,7 +639,11 @@ function GoodsReceiptFields({
       </div>
       <ZoneSelect id="gr-zone" name="zoneId" label="Zone (optional)" warehouseId={warehouseId} zones={zones} />
       {selectedLine ? (
-        <p className="text-xs text-muted-foreground">Rate: {selectedLine.rate} (from {selectedLine.poNo})</p>
+        <p className="text-xs text-muted-foreground">
+          Rate: {selectedLine.rate} (from {selectedLine.poNo}). Up to{" "}
+          {fmtQty(Math.max(0, selectedLine.qty * 1.1 - selectedLine.receivedQty))} {selectedLine.uom} can be
+          received — 10% over the ordered quantity is accepted.
+        </p>
       ) : (
         <>
           <div className="space-y-2">

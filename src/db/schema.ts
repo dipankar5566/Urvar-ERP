@@ -347,6 +347,12 @@ export const lots = pgTable("lots", {
   rate: doublePrecision("rate"),
   createdBy: integer("created_by").notNull().references(() => users.id),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  // Set when a wrong receipt is voided (admin, only while nothing has moved
+  // out of the lot). The lot row is kept for history; its stock is reversed
+  // by a goods_receipt_void ledger entry.
+  voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
+  voidedBy: integer("voided_by").references(() => users.id),
+  voidReason: text("void_reason"),
   // Incoming inspection — recorded after receipt, not blocking it. Only a
   // "rejected" result excludes this lot from production FIFO issue.
   qcStatus: text("qc_status", { enum: ["pending", "accepted", "rejected"] })
@@ -487,6 +493,7 @@ export const inventoryTransactions = pgTable(
     type: text("type", {
       enum: [
         "goods_receipt",
+        "goods_receipt_void",
         "issue_to_production",
         "return_from_production",
         "issue_to_bed_maintenance",
