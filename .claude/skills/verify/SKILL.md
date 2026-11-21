@@ -308,6 +308,15 @@ live `.next`). Add a throwaway admin user in the clone (scrypt `salt:hash`, see
   dialog still open during the post-save revalidate. Freeze defaults with a lazy `useState` in a
   child component (see `EditOrderFields`, `QtyInput`), and fail verify runs on any console message
   containing "Base UI".
+- **Clone in separate steps, never one chained command.** Create the empty `urvar_erp_verify`
+  first, confirm it exists, *then* run `drizzle-kit push --force` with `DATABASE_URL` pointed at
+  it, then copy rows. `drizzle.config.ts` falls back to whatever `DATABASE_URL` is set, so a
+  chained command whose earlier step failed silently can aim `push --force` somewhere you didn't
+  mean — guard with `if ($u -notmatch '/urvar_erp_verify') { throw }` before pushing.
+- **`datetime-local` inputs** (Release 6 backdate fields) take `fill("YYYY-MM-DDTHH:mm")` fine
+  in Playwright; assert `inputValue` afterwards. A native `min`/`max` silently blocks a
+  `FormDialog` submit (no toast), so to test the server-side guard strip the attribute first with
+  `page.evaluate(...removeAttribute("min"))`. `release6-verify.mjs` is the reference.
 - `release2-verify.mjs` / `release3-verify.mjs` need a fresh clone per run (they insert fixed
   document numbers). Stop the dev server before re-cloning, because `DROP DATABASE` fails while it
   holds connections.

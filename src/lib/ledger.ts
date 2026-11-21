@@ -29,6 +29,10 @@ export type LedgerEntry = {
   refId?: number;
   reason?: string;
   userId: number;
+  // Effective time of the movement (ISO). Omitted = now. Only set by an admin
+  // backdating a production start/completion; the real recording time stays
+  // in audit_log.created_at.
+  occurredAt?: string;
 };
 
 // Must be called with the `tx` handed to you by atomic()
@@ -69,6 +73,7 @@ export async function postTransaction(tx: DbOrTx, entry: LedgerEntry) {
     refId: entry.refId,
     reason: entry.reason,
     createdBy: entry.userId,
+    ...(entry.occurredAt ? { createdAt: entry.occurredAt } : {}),
   });
 
   if (existing) {

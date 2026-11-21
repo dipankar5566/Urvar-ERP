@@ -88,6 +88,18 @@ any of the four.
     admin any time, always audited with before/after.
   Ledger types are a TS enum over a plain `text` column (`LedgerEntry["type"]` in `ledger.ts`
   + `schema.ts` + `TXN_LABELS` in `inventory-view.tsx`); adding one needs no migration.
+- **Admin backdating of production (Release 6).** An admin may start and complete a production
+  order with a past date/time (never future) so the system matches the real cycle. Start
+  (`startProductionOrder(orderId, { startedAt, reason })`) dates the order, its first stage, the
+  `issue_to_production` rows and the assigned beds' `order_beds.assigned_at` (so days-in-bed and
+  maintenance anchors follow); Complete (`completedAt`/`backdateReason` form fields, must be ≥
+  start) dates mfg/expiry, the batch number's day, stage/order `completed_at` and the
+  `production_output` row. Ledger rows take the date via the optional `LedgerEntry.occurredAt`,
+  which writes `inventory_transactions.created_at` — so that column is the *effective* time, and
+  the real recording time is the matching `audit_log` row (whose `after` carries `backdatedTo` +
+  `reason`). Material is still FIFO-picked from current stock. Parsing/validation is
+  `parseBackdate()` in `src/lib/dates.ts`; the backdate path calls `requireAdmin()` on top of the
+  `production` capability. Stage advances and readings are not backdatable.
 - **Schema changes are additive by default.** New columns are nullable FKs or have defaults;
   existing flows (ad-hoc Goods Receipt with no vendor/PO, a warehouse with zero zones, etc.)
   must keep working unchanged after the change ships. Breaking an existing table shape needs a

@@ -50,7 +50,7 @@ import { assignBeds } from "@/modules/layout/actions";
 import { ReadingDialog, CompleteStageButton } from "../stage-controls";
 import type { OrderDetail } from "@/modules/production/queries";
 import { STATUS_BADGE } from "@/modules/production/badges";
-import { fmtDateTime } from "@/lib/dates";
+import { fmtDateTime, localDateTimeInput, parseStoredDate } from "@/lib/dates";
 import { fmtQty, fmtPct } from "@/lib/format";
 
 type Option = { id: number; name: string };
@@ -146,16 +146,20 @@ export function OrderDetailView({
         <div className="flex gap-2">
           {canProd && order.status === "draft" && (
             <>
-              <Button
-                size="sm"
-                disabled={pending}
-                onClick={() =>
-                  run(() => startProductionOrder(order.id), "Order started — materials issued")
-                }
-              >
-                {pending ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Play className="mr-1 h-4 w-4" />}
-                Start Production
-              </Button>
+              {user.role === "admin" ? (
+                <StartOrderDialog orderId={order.id} orderNo={order.orderNo} />
+              ) : (
+                <Button
+                  size="sm"
+                  disabled={pending}
+                  onClick={() =>
+                    run(() => startProductionOrder(order.id), "Order started — materials issued")
+                  }
+                >
+                  {pending ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Play className="mr-1 h-4 w-4" />}
+                  Start Production
+                </Button>
+              )}
               <EditOrderDialog order={order} options={editOptions} />
               <CancelOrderDialog orderId={order.id} orderNo={order.orderNo} inProgress={false} />
             </>
@@ -191,6 +195,24 @@ export function OrderDetailView({
                   <Input id="co-overhead" name="overheadCost" type="number" min={0} step="any" />
                 </div>
               </div>
+              {user.role === "admin" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <Label htmlFor="co-date">Completion / mfg date (optional)</Label>
+                    <Input
+                      id="co-date"
+                      name="completedAt"
+                      type="datetime-local"
+                      min={order.startedAt ? localDateTimeInput(parseStoredDate(order.startedAt)) : undefined}
+                      max={localDateTimeInput()}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="co-reason">Backdate reason (optional)</Label>
+                    <Input id="co-reason" name="backdateReason" />
+                  </div>
+                </div>
+              )}
               <p className="text-xs text-muted-foreground">
                 Completing creates the batch, records traceability, and adds finished goods to stock.
                 Material cost is calculated automatically from the lots consumed; labor/overhead are
@@ -612,6 +634,90 @@ function DeleteReadingButton({ readingId, label }: { readingId: number; label: s
           </Button>
           <Button variant="destructive" onClick={confirm} disabled={pending}>
             {pending ? "Deleting…" : "Delete"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Admin start: same as the one-click start, plus an optional "actual start"
+// in the past so the order matches the real production cycle.
+function StartOrderDialog({ orderId, orderNo }: { orderId: number; orderNo: string }) {
+  const [open, setOpen] = useState(false);
+  const [pending, startTransition] = useTransition();
+  const [startedAt, setStartedAt] = useState("");
+  const [openedAt, setOpenedAt] = useState("");
+  const [reason, setReason] = useState("");
+
+  function onOpenChange(next: boolean) {
+    if (next) {
+      const nowValue = localDateTimeInput();
+      setStartedAt(nowValue);
+      setOpenedAt(nowValue);
+      setReason("");
+    }
+    setOpen(next);
+  }
+
+  function confirm() {
+    startTransition(async () => {
+      // Untouched default = a normal start stamped by the server.
+      const isNow = !startedAt || startedAt === openedAt;
+      const result = await startProductionOrder(
+        orderId,
+        isNow ? undefined : { startedAt, reason: reason || undefined }
+      );
+      if (result.ok) {
+        toast.success(isNow ? "Order started — materials issued" : "Order started (backdated) — materials issued");
+        setOpen(false);
+      } else {
+        toast.error(result.error ?? "Failed");
+      }
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogTrigger
+        render={
+          <span>
+            <Button size="sm">
+              <Play className="mr-1 h-4 w-4" /> Start Production
+            </Button>
+          </span>
+        }
+        nativeButton={false}
+      />
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Start {orderNo}</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-2">
+          <Label htmlFor="so-date">Actual start</Label>
+          <Input
+            id="so-date"
+            type="datetime-local"
+            value={startedAt}
+            max={localDateTimeInput()}
+            onChange={(e) => setStartedAt(e.target.value)}
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="so-reason">Backdate reason (optional)</Label>
+          <Input id="so-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Raw materials are issued FIFO from current stock. A past start dates the order, its first
+          stage, the material issues and the assigned beds (days in bed, maintenance due) from that
+          time. Leave as now for a normal start.
+        </p>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+            Close
+          </Button>
+          <Button onClick={confirm} disabled={pending}>
+            {pending ? "Starting…" : "Start & issue materials"}
           </Button>
         </DialogFooter>
       </DialogContent>

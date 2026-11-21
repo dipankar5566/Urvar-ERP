@@ -30,6 +30,25 @@ export function parseStoredDate(stored: string): Date {
   return new Date(s);
 }
 
+// Admin backdate input from a <input type="datetime-local"> ("YYYY-MM-DDTHH:mm",
+// no offset — read as the server's local time, which is IST). Blank → null
+// (use now). Future times are rejected; a minute of slack covers clock skew
+// between the browser's default and the server.
+export function parseBackdate(value: string | undefined | null): Date | null {
+  if (!value || !value.trim()) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value.trim());
+  if (!m) throw new Error("Invalid date/time");
+  const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  if (isNaN(d.getTime())) throw new Error("Invalid date/time");
+  if (d.getTime() > Date.now() + 60_000) throw new Error("Date/time cannot be in the future");
+  return d;
+}
+
+// Value for a <input type="datetime-local"> in local time ("YYYY-MM-DDTHH:mm").
+export function localDateTimeInput(date = new Date()): string {
+  return `${localDateISO(date)}T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
 // Render a stored UTC timestamp (ISO or sqlite "YYYY-MM-DD HH:MM:SS") in local time.
 export function fmtDateTime(stored: string): string {
   const d = parseStoredDate(stored);

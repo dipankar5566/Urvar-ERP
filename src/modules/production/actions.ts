@@ -19,10 +19,10 @@ import {
   inventoryTransactions,
   lots,
 } from "@/db/schema";
-import { requireCapability } from "@/lib/session";
+import { requireAdmin, requireCapability } from "@/lib/session";
 import { postTransaction, writeAudit } from "@/lib/ledger";
 import { nextDocNumber, nextBatchNumber } from "@/lib/numbering";
-import { localDateISO } from "@/lib/dates";
+import { localDateISO, parseBackdate, parseStoredDate } from "@/lib/dates";
 import { pickFifoLots, type FifoPick } from "@/lib/fifo";
 import { writeCrmTraceEvent } from "@/lib/crm-trace";
 import type { ActionResult } from "@/modules/masters/actions";
@@ -116,9 +116,25 @@ export async function createProductionOrder(formData: FormData): Promise<ActionR
 
 // ---------- Start order: FIFO raw material issue ----------
 
-export async function startProductionOrder(orderId: number): Promise<ActionResult> {
+const backdateSchema = z.object({
+  startedAt: z.string().trim().optional(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+// opts.startedAt (admin only) backdates the start so the order matches the
+// real production cycle: order + first stage start, the material-issue ledger
+// rows, and the assigned beds' assignedAt (days in bed, maintenance anchors)
+// all carry it. Material is still picked FIFO from current stock.
+export async function startProductionOrder(
+  orderId: number,
+  opts?: { startedAt?: string; reason?: string }
+): Promise<ActionResult> {
   try {
     const user = await requireCapability("production");
+    const { startedAt: rawStart, reason } = backdateSchema.parse(opts ?? {});
+    const backdate = parseBackdate(rawStart);
+    if (backdate) await requireAdmin();
+    const startTs = (backdate ?? new Date()).toISOString();
 
     const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, orderId)))[0];
     if (!order) return { ok: false, error: "Order not found" };
@@ -160,6 +176,7 @@ export async function startProductionOrder(orderId: number): Promise<ActionResul
           refType: "production_order",
           refId: order.id,
           userId: user.id,
+          occurredAt: backdate ? startTs : undefined,
         });
       }
     }
@@ -167,8 +184,16 @@ export async function startProductionOrder(orderId: number): Promise<ActionResul
     // Start the order and its first stage
     await db
       .update(productionOrders)
-      .set({ status: "in_progress", startedAt: new Date().toISOString() })
+      .set({ status: "in_progress", startedAt: startTs })
       .where(eq(productionOrders.id, orderId));
+
+    // Beds assigned while the order was a draft date from the real start.
+    if (backdate) {
+      await db
+        .update(orderBeds)
+        .set({ assignedAt: startTs })
+        .where(and(eq(orderBeds.orderId, orderId), sql`${orderBeds.assignedAt} > ${startTs}`));
+    }
 
     const firstStage = (
       await db
@@ -180,7 +205,7 @@ export async function startProductionOrder(orderId: number): Promise<ActionResul
     if (firstStage) {
       await db
         .update(orderStages)
-        .set({ status: "in_progress", startedAt: new Date().toISOString(), doneBy: user.id })
+        .set({ status: "in_progress", startedAt: startTs, doneBy: user.id })
         .where(eq(orderStages.id, firstStage.id));
     }
 
@@ -189,9 +214,13 @@ export async function startProductionOrder(orderId: number): Promise<ActionResul
       action: "production_order.start",
       entity: "production_orders",
       entityId: orderId,
+      after: backdate ? { backdatedTo: startTs, reason: reason || null } : undefined,
     });
 
     revalidatePath("/production");
+    revalidatePath(`/production/${orderId}`);
+    revalidatePath("/layout-map");
+    revalidatePath("/tasks");
     revalidatePath("/inventory");
     return { ok: true };
   } catch (e) {
@@ -337,21 +366,30 @@ const completeSchema = z.object({
   // recorded against the batch. Both optional; left null if skipped.
   laborCost: z.coerce.number().min(0).optional(),
   overheadCost: z.coerce.number().min(0).optional(),
+  // Admin only: backdated completion — drives mfg/expiry date, batch number,
+  // stage/order completedAt and the production_output ledger row.
+  completedAt: z.string().trim().optional(),
+  backdateReason: z.string().trim().max(500).optional(),
 });
 
 export async function completeProductionOrder(formData: FormData): Promise<ActionResult> {
   try {
     const user = await requireCapability("production");
     const raw = Object.fromEntries(formData);
-    for (const k of ["laborCost", "overheadCost"]) {
+    for (const k of ["laborCost", "overheadCost", "completedAt", "backdateReason"]) {
       if (raw[k] === "") delete raw[k];
     }
     const data = completeSchema.parse(raw);
+    const backdate = parseBackdate(data.completedAt);
+    if (backdate) await requireAdmin();
 
     const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, data.orderId)))[0];
     if (!order) return { ok: false, error: "Order not found" };
     if (order.status !== "in_progress") {
       return { ok: false, error: `Order is ${order.status}, expected in progress` };
+    }
+    if (backdate && order.startedAt && backdate.getTime() < parseStoredDate(order.startedAt).getTime()) {
+      return { ok: false, error: "Completion cannot be before the order's start" };
     }
 
     const product = (await db.select().from(products).where(eq(products.id, order.productId)))[0];
@@ -373,7 +411,7 @@ export async function completeProductionOrder(formData: FormData): Promise<Actio
     }
 
     // Batch numbers + dates
-    const now = new Date();
+    const now = backdate ?? new Date();
     const mfgDate = localDateISO(now);
     const expiry = new Date(now);
     expiry.setMonth(expiry.getMonth() + product.shelfLifeMonths);
@@ -432,6 +470,7 @@ export async function completeProductionOrder(formData: FormData): Promise<Actio
       refType: "production_order",
       refId: order.id,
       userId: user.id,
+      occurredAt: backdate ? now.toISOString() : undefined,
     });
 
     // Close any open stages and the order
@@ -450,7 +489,14 @@ export async function completeProductionOrder(formData: FormData): Promise<Actio
       action: "production_order.complete",
       entity: "production_orders",
       entityId: order.id,
-      after: { batchNo, actualQty: data.actualQty, yieldPct, laborCost: data.laborCost, overheadCost: data.overheadCost },
+      after: {
+        batchNo,
+        actualQty: data.actualQty,
+        yieldPct,
+        laborCost: data.laborCost,
+        overheadCost: data.overheadCost,
+        ...(backdate ? { backdatedTo: now.toISOString(), reason: data.backdateReason || null } : {}),
+      },
     });
 
     await writeCrmTraceEvent(db, order.id, "production_order_completed", {
