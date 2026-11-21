@@ -60,12 +60,34 @@ any of the four.
   bug: omitting it makes `postTransaction` target a zone-less balance row instead of the one
   FIFO actually picked from, throwing a false "insufficient stock" error even when the real
   stock is sitting right there in a zone.
-- **The QC dispatch gate**: negative stock adjustments against `finished_good` batches are
-  blocked unless `batches.qcStatus = 'released'` — this is currently the *only* place finished
-  goods leave the system, so it's where QC is enforced. Warehouse transfers are deliberately
-  **not** QC-gated (a transfer is a location change, not a dispatch) — if you add a new path
-  that removes finished-goods stock, decide explicitly which side of that line it's on and say
-  so in a comment.
+- **The QC dispatch gate**: finished goods leave the system two ways, and both require
+  `batches.qcStatus = 'released'` — `markBatchDispatched()` (`batches/actions.ts`, the real
+  dispatch: `dispatch_out` ledger entries + a `batch_dispatches` row with vehicle / challan no.)
+  and negative stock adjustments against `finished_good` batches. A dispatch is limited by the
+  batch's actual `stock_balances` (adjustments and transfers included, drawn across every
+  warehouse/zone holding it, own warehouse first) — never by `qtyProduced − dispatched`.
+  Warehouse transfers are deliberately **not** QC-gated (a transfer is a location change, not a
+  dispatch) — if you add a new path that removes finished-goods stock, decide explicitly which
+  side of that line it's on and say so in a comment.
+- **Mistakes are corrected by reversing entries, never by editing or deleting ledger rows.**
+  The patterns that exist, reuse them:
+  - *Production material*: `cancelProductionOrder` (draft or in progress) and
+    `returnUnusedMaterial` post `return_from_production` for the **net** still issued per
+    item/lot/zone — computed by `outstandingIssues()` in `production/actions.ts` (issues minus
+    returns), which makes them safe to re-run without the module's missing `atomic()`.
+    `issueExtraMaterial` issues more FIFO. Batch traceability (`batch_inputs` at Complete) uses
+    the same net, so extra issues and returns flow into material cost.
+    `startProductionOrder` FIFO-checks every material before issuing any.
+  - *Goods receipts*: `voidGoodsReceipt` (admin) posts `goods_receipt_void`, rolls back the PO
+    line's `receivedQty`, reopens a PO that had auto-closed, and marks the lot `voided_at` (the
+    lot row is kept) — only while the lot's sole ledger entry is its receipt; after that, it's
+    a stock adjustment. A PO line accepts at most 10% over the ordered qty
+    (`OVER_RECEIPT_TOLERANCE` in `inventory/actions.ts`, shared by single-line and whole-PO
+    receipt).
+  - *Readings*: `updateReading` / `deleteReading` — own reading while its stage is open,
+    admin any time, always audited with before/after.
+  Ledger types are a TS enum over a plain `text` column (`LedgerEntry["type"]` in `ledger.ts`
+  + `schema.ts` + `TXN_LABELS` in `inventory-view.tsx`); adding one needs no migration.
 - **Schema changes are additive by default.** New columns are nullable FKs or have defaults;
   existing flows (ad-hoc Goods Receipt with no vendor/PO, a warehouse with zero zones, etc.)
   must keep working unchanged after the change ships. Breaking an existing table shape needs a
@@ -241,10 +263,16 @@ any of the four.
 - **`.claude/skills/verify/SKILL.md`** is this repo's accumulated verification recipe and
   gotcha list — read it before writing a new verification script, and add to it when you learn
   something new (a UI quirk, a race condition, a locator ambiguity that produced a false pass).
-- **Root-level `phaseN-verify.mjs` scripts** (`e2e-walkthrough.mjs`, `bed-layout-verify.mjs`,
-  `phase3-verify.mjs`, `phase4-verify.mjs`, …) are the canonical record of how each phase was
-  verified — read the most recent one before writing a new one instead of re-deriving the
-  driving pattern from scratch.
+- **Root-level verify scripts** are the canonical record of how each phase was verified — read
+  the most recent one before writing a new one instead of re-deriving the driving pattern.
+  Older ones (`e2e-walkthrough.mjs`, `bed-layout-verify.mjs`, `phase3-verify.mjs`,
+  `phase4-verify.mjs`, …) predate the Postgres move. The current ones —
+  `cancel-reversal-verify.mjs`, `release2-verify.mjs` … `release5-verify.mjs` — run against a
+  **scratch clone** of the live DB (`urvar_erp_verify`) served by `next dev` on a spare port with
+  `NEXT_DIST_DIR=.next-verify`, never against production; each needs a fresh clone per run. The
+  clone recipe and its gotchas are in `.claude/skills/verify/SKILL.md`. Re-run the older suites
+  after touching shared code (receipts, stage controls, permissions) — they double as
+  regression tests.
 - **`npm run typecheck` and `npm run lint` must both be clean** before calling a change done —
   but neither substitutes for actually running the app; they catch different classes of bugs
   than live verification does.
@@ -260,25 +288,36 @@ src/
       dashboard/                # per-product production summary + 30-day trend chart (never
                                  # cumulative — see architecture rules), active orders, Stock
                                  # Alerts (low stock + expiry), Bed Maintenance alerts, Quick-PO
-      production/               # production orders, [id] = per-order stage workflow
+      production/               # production orders, [id] = per-order stage workflow (edit draft,
+                                 # materials issued / issue more / return unused, cancel);
+                                 # stage-controls.tsx = ReadingDialog + CompleteStageButton
+                                 # (warns when a readings-required stage has none), shared w/ tasks
+      tasks/                    # My Tasks — phone-first: bed maintenance due/overdue + active
+                                 # stages owing today's reading; supervisor's own orders, admin all
       layout-map/                # site layout (vermicompost beds), real-time tracking,
                                   # bed maintenance (watering/turning/bio-enzyme schedules);
                                   # renders zones/boundary/structures from DB (site_features)
       quality/                  # incoming inspection, batch testing, CAPA
       batches/                  # batch list + cost/yield chart + [id] traceability + cost detail
-      inventory/                # stock overview, ledger, goods receipt, transfer, expiry, aging,
-                                 # stock-level trends
+                                 # + QC section + dispatch (vehicle / challan, history)
+      inventory/                # stock overview, ledger (item/type/date filters in the URL,
+                                 # Show more), goods receipt, Receive PO (whole PO at once),
+                                 # Receipts tab (void), transfer, expiry, aging, stock trends
       procurement/              # vendors' purchase orders, approve/cancel/close workflow
       masters/                  # products, items, formulas, workflows, warehouses+zones, vendors, users
   components/
     ui/                          # shadcn/ui primitives (Base UI variant)
-    app-shell.tsx                # sidebar nav (NAV array — add new top-level routes here)
+    app-shell.tsx                # sidebar nav (NAV array — add new top-level routes here; an entry
+                                 # may carry a `capability`), PermissionsProvider, Change password
+    permissions.tsx              # useCan(capability) / useRole() — hides buttons, never enforces
     form-dialog.tsx              # FormDialog + NativeSelect (simple Server-Action-backed dialogs)
     charts.tsx                   # shared recharts wrappers (one entity per chart — see rules)
   modules/                      # domain logic, no JSX — one folder per business domain
     auth/  masters/  production/  quality/  inventory/  procurement/  batches/  dashboard/  layout/
+    tasks/                       # getMyTasks — read-only, derived on read like getBedLayout
   lib/
-    session.ts                   # requireUser / requireAdmin / getSessionUser
+    session.ts                   # requireUser / requireCapability / requireAdmin / getSessionUser
+    permissions.ts               # ROLES, ROLE_LABELS, role → capability map, can()
     ledger.ts                    # postTransaction, atomic, writeAudit — core inventory engine
     fifo.ts                      # pickFifoLots — shared FIFO lot selection
     numbering.ts                 # nextDocNumber, nextBatchNumber, DOC_NUMBER_TARGETS
@@ -288,10 +327,14 @@ src/
   db/
     schema.ts                    # all Drizzle table definitions, single file
     index.ts                     # db + pg Pool; Db / Tx / DbOrTx types
-    migrations/                  # hand-written SQL (drizzle-kit generate --custom + edit)
+    migrations/                  # hand-written SQL (drizzle-kit generate --custom + edit).
+                                 # 0001_lot_void and 0002_batch_dispatches were applied to the
+                                 # live DB by hand on 2026-11-21 (idempotent: IF NOT EXISTS)
     seed.ts  seed-beds.ts
   proxy.ts                        # Next 16's middleware.ts equivalent — session cookie handling
 .claude/skills/verify/SKILL.md    # verification recipe + accumulated gotchas — read before testing
-*.mjs (repo root)                 # phaseN-verify.mjs / e2e-walkthrough.mjs — verification scripts
+*.mjs (repo root)                 # verification scripts — releaseN-verify.mjs / cancel-reversal-verify.mjs
+                                  # (scratch clone) and the older phaseN-verify.mjs / e2e-walkthrough.mjs
+backups/                          # git-ignored JSON snapshots taken before live DB repairs/migrations
 data/urvar.db                     # dead SQLite file from the pre-Postgres era — nothing reads it
 ```
