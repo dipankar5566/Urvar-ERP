@@ -1,6 +1,9 @@
 "use client";
 
 import { useCan } from "@/components/permissions";
+import type { BatchDispatchRow } from "@/modules/batches/queries";
+import { fmtQty } from "@/lib/format";
+import { fmtDateTime } from "@/lib/dates";
 import { Truck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,15 +25,19 @@ export function DispatchSection({
   qcStatus,
   dispatchStatus,
   uom,
+  onHand,
+  dispatches,
 }: {
   batchId: number;
   qcStatus: string;
   dispatchStatus: string;
   uom: string;
+  onHand: number;
+  dispatches: BatchDispatchRow[];
 }) {
   const badge = DISPATCH_BADGE[dispatchStatus] ?? DISPATCH_BADGE.in_stock;
   const allowed = useCan("dispatch");
-  const canDispatch = allowed && qcStatus === "released" && dispatchStatus !== "dispatched";
+  const canDispatch = allowed && qcStatus === "released" && onHand > 1e-9;
 
   return (
     <Card className="mt-4">
@@ -51,8 +58,20 @@ export function DispatchSection({
             >
               <input type="hidden" name="batchId" value={batchId} />
               <div className="space-y-2">
-                <Label htmlFor="dispatch-qty">Quantity ({uom})</Label>
-                <Input id="dispatch-qty" name="qty" type="number" min={0} step="any" required />
+                <Label htmlFor="dispatch-qty">
+                  Quantity ({uom}) — {fmtQty(onHand)} in stock
+                </Label>
+                <Input id="dispatch-qty" name="qty" type="number" min={0} max={onHand} step="any" required />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label htmlFor="dispatch-vehicle">Vehicle no.</Label>
+                  <Input id="dispatch-vehicle" name="vehicleNo" />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="dispatch-ref">Challan / invoice no.</Label>
+                  <Input id="dispatch-ref" name="referenceNo" />
+                </div>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="dispatch-remarks">Remarks</Label>
@@ -62,11 +81,24 @@ export function DispatchSection({
           )}
         </div>
       </CardHeader>
-      {!canDispatch && qcStatus !== "released" && (
-        <CardContent>
-          <p className="text-sm text-muted-foreground">
-            Batch must be QC-released before it can be dispatched.
-          </p>
+      {(dispatches.length > 0 || qcStatus !== "released") && (
+        <CardContent className="space-y-2">
+          {qcStatus !== "released" && (
+            <p className="text-sm text-muted-foreground">Batch must be QC-released before it can be dispatched.</p>
+          )}
+          {dispatches.map((d) => (
+            <div key={d.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm" data-testid="dispatch-row">
+              <span className="font-mono">
+                {fmtQty(d.qty)} {d.uom}
+              </span>
+              {d.referenceNo && <span>Ref {d.referenceNo}</span>}
+              {d.vehicleNo && <span className="text-muted-foreground">Vehicle {d.vehicleNo}</span>}
+              {d.remarks && <span className="text-muted-foreground">— {d.remarks}</span>}
+              <span className="ml-auto text-xs text-muted-foreground">
+                {fmtDateTime(d.createdAt)} · {d.byName}
+              </span>
+            </div>
+          ))}
         </CardContent>
       )}
     </Card>

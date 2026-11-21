@@ -396,6 +396,29 @@ export const batches = pgTable("batches", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
 });
 
+// One row per dispatch (Mark Dispatched): who took it where, under which
+// challan / invoice. The stock movement itself is the dispatch_out ledger
+// entry; this table only adds the paperwork the ledger has no columns for.
+export const batchDispatches = pgTable(
+  "batch_dispatches",
+  {
+    id: serial("id").primaryKey(),
+    batchId: integer("batch_id")
+      .notNull()
+      .references(() => batches.id),
+    qty: doublePrecision("qty").notNull(),
+    uom: text("uom", { enum: ["kg", "ton", "bag", "litre", "nos", "tractor", "roll"] }).notNull(),
+    vehicleNo: text("vehicle_no"),
+    referenceNo: text("reference_no"), // challan / invoice no. from the sales side
+    remarks: text("remarks"),
+    createdBy: integer("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (t) => [index("bd_batch").on(t.batchId)]
+);
+
 export const batchInputs = pgTable(
   "batch_inputs",
   {

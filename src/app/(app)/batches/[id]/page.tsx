@@ -12,7 +12,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { requireUser } from "@/lib/session";
-import { getBatchDetail } from "@/modules/batches/queries";
+import { getBatchDetail, getBatchDispatches } from "@/modules/batches/queries";
 import { QC_BADGE } from "@/modules/batches/badges";
 import { getBatchTestResults } from "@/modules/quality/queries";
 import { BatchQcSection } from "./batch-qc-section";
@@ -29,6 +29,7 @@ export default async function BatchDetailPage(props: PageProps<"/batches/[id]">)
   const { batch, inputs, stages, readings, currentStock, cost } = detail;
   const qc = QC_BADGE[batch.qcStatus];
   const testResults = await getBatchTestResults(batch.id);
+  const dispatches = await getBatchDispatches(batch.id);
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -64,6 +65,8 @@ export default async function BatchDetailPage(props: PageProps<"/batches/[id]">)
         qcStatus={batch.qcStatus}
         dispatchStatus={batch.dispatchStatus}
         uom={batch.uom}
+        onHand={currentStock}
+        dispatches={dispatches}
       />
 
       <Card className="mt-6">

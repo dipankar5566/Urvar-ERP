@@ -12,6 +12,7 @@ import {
   stageReadings,
   users,
   stockBalances,
+  batchDispatches,
 } from "@/db/schema";
 
 export async function getBatches() {
@@ -119,7 +120,7 @@ export async function getBatchDetail(batchId: number) {
 
   const currentStock = (
     await db
-      .select({ qty: sql<number>`coalesce(sum(${stockBalances.qty}), 0)` })
+      .select({ qty: sql<number>`coalesce(sum(${stockBalances.qty}), 0)`.mapWith(Number) })
       .from(stockBalances)
       .where(eq(stockBalances.batchId, batchId))
   )[0];
@@ -180,3 +181,23 @@ export type BatchCostYieldRow = Awaited<ReturnType<typeof getBatchCostYieldSerie
 
 export type BatchRow = Awaited<ReturnType<typeof getBatches>>[number];
 export type BatchDetail = NonNullable<Awaited<ReturnType<typeof getBatchDetail>>>;
+
+export async function getBatchDispatches(batchId: number) {
+  return db
+    .select({
+      id: batchDispatches.id,
+      qty: batchDispatches.qty,
+      uom: batchDispatches.uom,
+      vehicleNo: batchDispatches.vehicleNo,
+      referenceNo: batchDispatches.referenceNo,
+      remarks: batchDispatches.remarks,
+      createdAt: batchDispatches.createdAt,
+      byName: users.name,
+    })
+    .from(batchDispatches)
+    .innerJoin(users, eq(batchDispatches.createdBy, users.id))
+    .where(eq(batchDispatches.batchId, batchId))
+    .orderBy(desc(batchDispatches.id));
+}
+
+export type BatchDispatchRow = Awaited<ReturnType<typeof getBatchDispatches>>[number];
