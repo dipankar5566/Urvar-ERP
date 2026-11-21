@@ -488,6 +488,7 @@ export const inventoryTransactions = pgTable(
       enum: [
         "goods_receipt",
         "issue_to_production",
+        "return_from_production",
         "issue_to_bed_maintenance",
         "production_output",
         "adjustment",

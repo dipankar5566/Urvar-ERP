@@ -37,6 +37,7 @@ import { fmtQty } from "@/lib/format";
 const TXN_LABELS: Record<string, string> = {
   goods_receipt: "Goods Receipt",
   issue_to_production: "Issue to Production",
+  return_from_production: "Return from Production",
   issue_to_bed_maintenance: "Bed Maintenance",
   production_output: "Production Output",
   adjustment: "Adjustment",

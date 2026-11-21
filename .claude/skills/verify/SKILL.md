@@ -273,3 +273,20 @@ curl -H "Cookie: urvar_session=$COOKIE" http://localhost:PORT/dashboard
   the toast to disappear, `page.keyboard.press("Escape")`-style dismiss, or
   assert the toast text and end the scenario there instead of clicking
   through it.
+
+## Verifying without touching production data (Postgres era)
+
+The live DB is `urvar_erp_dev` (despite the name — it's what `.env`/PM2 serve). To drive
+mutations safely, clone it: `CREATE DATABASE urvar_erp_verify`, `npx drizzle-kit push --force`
+with `DATABASE_URL` pointed at it, then copy every table's rows with the `pg` client under
+`SET session_replication_role = replica` and reset each `id` sequence with `setval`. Run
+`next dev -p <free port>` with that `DATABASE_URL` **and `NEXT_DIST_DIR=.next-verify`** (never the
+live `.next`). Add a throwaway admin user in the clone (scrypt `salt:hash`, see
+`src/lib/password.ts`). `cancel-reversal-verify.mjs` is the reference. Drop the clone afterwards.
+
+- `next dev`/`next build` with a custom `NEXT_DIST_DIR` rewrites `tsconfig.json` (reformats `lib`,
+  adds `<distDir>/types/**` includes) — `git checkout -- tsconfig.json` after.
+- A build into a scratch distDir bakes that path into `required-server-files.json`, so it can't
+  be renamed into `.next`. Use it only to prove the build passes, then deploy with the normal
+  `npx next build` + `npx pm2 restart urvar-erp` back to back.
+- Port 3002 is taken on this machine.

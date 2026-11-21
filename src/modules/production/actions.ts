@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   productionOrders,
@@ -22,7 +22,7 @@ import { requireUser } from "@/lib/session";
 import { postTransaction, writeAudit } from "@/lib/ledger";
 import { nextDocNumber, nextBatchNumber } from "@/lib/numbering";
 import { localDateISO } from "@/lib/dates";
-import { pickFifoLots } from "@/lib/fifo";
+import { pickFifoLots, type FifoPick } from "@/lib/fifo";
 import { writeCrmTraceEvent } from "@/lib/crm-trace";
 import type { ActionResult } from "@/modules/masters/actions";
 
@@ -127,22 +127,30 @@ export async function startProductionOrder(orderId: number): Promise<ActionResul
     const lines = await db.select().from(formulaLines).where(eq(formulaLines.formulaId, formula.id));
     const multiplier = order.targetQty / formula.outputQty;
 
-    // Each issue is now committed as it is posted rather than as one unit: a
-    // shortage on the third material leaves the first two already issued and
-    // the order still in draft. Reverse those with a manual stock adjustment
-    // before retrying, or the material is counted as consumed twice.
+    // Total per item first, so an item listed on two formula lines is
+    // checked against its combined requirement.
+    const qtyByItem = new Map<number, number>();
     for (const line of lines) {
-      const item = (await db.select().from(items).where(eq(items.id, line.itemId)))[0];
-      const qtyNeeded = line.qtyPerOutput * multiplier;
+      qtyByItem.set(line.itemId, (qtyByItem.get(line.itemId) ?? 0) + line.qtyPerOutput * multiplier);
+    }
 
-      // FIFO across lots (rejected lots excluded, pending ones stay
-      // usable — see pickFifoLots), falling back to loose stock; throws
-      // with a clear shortage error if the item can't be fully covered.
-      const picks = await pickFifoLots(db, line.itemId, order.warehouseId, qtyNeeded);
+    // Pass 1 (read-only): FIFO picks for every material before anything is
+    // issued. pickFifoLots excludes rejected lots, falls back to loose stock,
+    // and throws a clear shortage error — so a shortage on any material now
+    // issues nothing. Without a transaction, only a crash between the posts
+    // below can still leave a partial issue; cancelling the order reverses it.
+    const plan: { item: typeof items.$inferSelect; picks: FifoPick[] }[] = [];
+    for (const [itemId, qtyNeeded] of qtyByItem) {
+      const item = (await db.select().from(items).where(eq(items.id, itemId)))[0];
+      plan.push({ item, picks: await pickFifoLots(db, itemId, order.warehouseId, qtyNeeded) });
+    }
+
+    // Pass 2: post the issues.
+    for (const { item, picks } of plan) {
       for (const pick of picks) {
         await postTransaction(db, {
           type: "issue_to_production",
-          itemId: line.itemId,
+          itemId: item.id,
           warehouseId: order.warehouseId,
           zoneId: pick.zoneId,
           lotId: pick.lotId,
@@ -462,22 +470,92 @@ export async function completeProductionOrder(formData: FormData): Promise<Actio
   }
 }
 
-// ---------- Cancel draft order ----------
+// ---------- Cancel order: return issued materials ----------
 
+// Allowed from draft (a failed Start can still have left a partial issue)
+// and in_progress. Every material issued to the order goes back to the exact
+// lot/zone it came from as a return_from_production entry. Bed-maintenance
+// issues (issue_to_bed_maintenance) are NOT reversed — that material was
+// really applied to the beds.
+//
+// No transaction (see module note), so this is written to be re-runnable:
+// the amount to return is the *net* still outstanding (issues minus returns
+// already posted), and the status flips last. If it dies part-way, pressing
+// Cancel again returns only what's left. Like Complete, it isn't guarded
+// against a concurrent Complete on the same order.
 export async function cancelProductionOrder(orderId: number): Promise<ActionResult> {
   try {
     const user = await requireUser();
     const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, orderId)))[0];
     if (!order) return { ok: false, error: "Order not found" };
-    if (order.status !== "draft") return { ok: false, error: "Only draft orders can be cancelled" };
+    if (order.status !== "draft" && order.status !== "in_progress") {
+      return { ok: false, error: `Order is ${order.status} and can no longer be cancelled` };
+    }
+
+    const outstanding = await db
+      .select({
+        itemId: inventoryTransactions.itemId,
+        warehouseId: inventoryTransactions.warehouseId,
+        zoneId: inventoryTransactions.zoneId,
+        lotId: inventoryTransactions.lotId,
+        uom: inventoryTransactions.uom,
+        qty: sql<number>`-sum(${inventoryTransactions.qty})`.mapWith(Number),
+      })
+      .from(inventoryTransactions)
+      .where(
+        and(
+          inArray(inventoryTransactions.type, ["issue_to_production", "return_from_production"]),
+          eq(inventoryTransactions.refType, "production_order"),
+          eq(inventoryTransactions.refId, order.id)
+        )
+      )
+      .groupBy(
+        inventoryTransactions.itemId,
+        inventoryTransactions.warehouseId,
+        inventoryTransactions.zoneId,
+        inventoryTransactions.lotId,
+        inventoryTransactions.uom
+      );
+
+    const returned: { itemId: number; lotId: number | null; zoneId: number | null; qty: number }[] = [];
+    for (const row of outstanding) {
+      if (row.qty <= 1e-9) continue;
+      await postTransaction(db, {
+        type: "return_from_production",
+        itemId: row.itemId,
+        warehouseId: row.warehouseId,
+        zoneId: row.zoneId,
+        lotId: row.lotId,
+        qty: row.qty,
+        uom: row.uom,
+        refType: "production_order",
+        refId: order.id,
+        reason: `Order ${order.orderNo} cancelled`,
+        userId: user.id,
+      });
+      returned.push({ itemId: row.itemId, lotId: row.lotId, zoneId: row.zoneId, qty: row.qty });
+    }
+
+    // Abandon open stages; assigned beds free up on their own because the
+    // bed layout only counts in_progress orders.
+    await db
+      .update(orderStages)
+      .set({ status: "skipped" })
+      .where(and(eq(orderStages.orderId, order.id), sql`status IN ('pending','in_progress')`));
+
     await db.update(productionOrders).set({ status: "cancelled" }).where(eq(productionOrders.id, orderId));
     await writeAudit(db, {
       actorId: user.id,
       action: "production_order.cancel",
       entity: "production_orders",
       entityId: orderId,
+      before: { status: order.status },
+      after: { status: "cancelled", returned },
     });
     revalidatePath("/production");
+    revalidatePath("/inventory");
+    revalidatePath("/dashboard");
+    revalidatePath("/layout-map");
     return { ok: true };
   } catch (e) {
     return fail(e);

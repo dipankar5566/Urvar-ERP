@@ -127,15 +127,11 @@ export function OrderDetailView({
                 {pending ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Play className="mr-1 h-4 w-4" />}
                 Start Production
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={pending}
-                onClick={() => run(() => cancelProductionOrder(order.id), "Order cancelled")}
-              >
-                <Ban className="mr-1 h-4 w-4" /> Cancel
-              </Button>
+              <CancelOrderDialog orderId={order.id} orderNo={order.orderNo} inProgress={false} />
             </>
+          )}
+          {order.status === "in_progress" && (
+            <CancelOrderDialog orderId={order.id} orderNo={order.orderNo} inProgress />
           )}
           {order.status === "in_progress" && (
             <FormDialog
@@ -294,6 +290,64 @@ export function OrderDetailView({
         </Card>
       )}
     </div>
+  );
+}
+
+function CancelOrderDialog({
+  orderId,
+  orderNo,
+  inProgress,
+}: {
+  orderId: number;
+  orderNo: string;
+  inProgress: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pending, startTransition] = useTransition();
+
+  function confirm() {
+    startTransition(async () => {
+      const result = await cancelProductionOrder(orderId);
+      if (result.ok) {
+        toast.success("Order cancelled — issued materials returned to stock");
+        setOpen(false);
+      } else {
+        toast.error(result.error ?? "Failed");
+      }
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger
+        render={
+          <span>
+            <Button size="sm" variant="outline">
+              <Ban className="mr-1 h-4 w-4" /> Cancel
+            </Button>
+          </span>
+        }
+        nativeButton={false}
+      />
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Cancel {orderNo}?</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-muted-foreground">
+          Any raw materials issued to this order are returned to the lots they came from.
+          {inProgress &&
+            " Stage progress is abandoned and assigned beds are freed. Bed-maintenance materials already applied are not returned."}
+        </p>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setOpen(false)} disabled={pending}>
+            Keep order
+          </Button>
+          <Button variant="destructive" onClick={confirm} disabled={pending}>
+            {pending ? "Cancelling…" : "Cancel order"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
