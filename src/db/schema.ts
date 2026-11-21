@@ -7,7 +7,9 @@ export const users = pgTable("users", {
   name: text("name").notNull(),
   username: text("username").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
-  role: text("role", { enum: ["admin", "supervisor"] }).notNull().default("supervisor"),
+  // See lib/permissions.ts for what each role may do. Plain text column (no
+  // DB constraint), so adding a role needs no migration.
+  role: text("role", { enum: ["admin", "supervisor", "qc", "store", "viewer"] }).notNull().default("supervisor"),
   active: boolean("active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
 });

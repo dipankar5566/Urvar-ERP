@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/permissions";
 import Link from "next/link";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -39,6 +40,7 @@ export function QualityView({
   capas: CapaRow[];
   users: { id: number; name: string }[];
 }) {
+  const canQc = useCan("quality");
   return (
     <div>
       <h1 className="text-xl font-semibold">Quality</h1>
@@ -87,7 +89,7 @@ export function QualityView({
                         <Badge variant={badge.variant}>{badge.label}</Badge>
                       </TableCell>
                       <TableCell>
-                        <InspectDialog lot={l} />
+                        {canQc && <InspectDialog lot={l} />}
                       </TableCell>
                     </TableRow>
                   );
@@ -147,7 +149,7 @@ export function QualityView({
         {/* ---------- CAPA ---------- */}
         <TabsContent value="capa" className="mt-4 space-y-3">
           <div className="flex justify-end">
-            <CapaCreateDialog batches={batches} users={users} />
+            {canQc && <CapaCreateDialog batches={batches} users={users} />}
           </div>
           <div className="overflow-x-auto rounded-lg border">
             <Table>
@@ -183,8 +185,8 @@ export function QualityView({
                         <Badge variant={badge.variant}>{badge.label}</Badge>
                       </TableCell>
                       <TableCell className="space-x-1">
-                        <CapaEditDialog capa={c} users={users} />
-                        {c.status !== "closed" && <CapaCloseDialog capa={c} />}
+                        {canQc && <CapaEditDialog capa={c} users={users} />}
+                        {canQc && c.status !== "closed" && <CapaCloseDialog capa={c} />}
                       </TableCell>
                     </TableRow>
                   );

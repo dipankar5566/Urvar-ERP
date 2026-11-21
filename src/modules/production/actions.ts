@@ -19,7 +19,7 @@ import {
   inventoryTransactions,
   lots,
 } from "@/db/schema";
-import { requireUser } from "@/lib/session";
+import { requireCapability } from "@/lib/session";
 import { postTransaction, writeAudit } from "@/lib/ledger";
 import { nextDocNumber, nextBatchNumber } from "@/lib/numbering";
 import { localDateISO } from "@/lib/dates";
@@ -48,7 +48,7 @@ const orderSchema = z.object({
 
 export async function createProductionOrder(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
     const data = orderSchema.parse(Object.fromEntries(formData));
 
     const formula = (await db.select().from(formulas).where(eq(formulas.id, data.formulaId)))[0];
@@ -118,7 +118,7 @@ export async function createProductionOrder(formData: FormData): Promise<ActionR
 
 export async function startProductionOrder(orderId: number): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
 
     const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, orderId)))[0];
     if (!order) return { ok: false, error: "Order not found" };
@@ -203,7 +203,7 @@ export async function startProductionOrder(orderId: number): Promise<ActionResul
 
 export async function completeStage(stageId: number, notes?: string): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
 
     const stage = (await db.select().from(orderStages).where(eq(orderStages.id, stageId)))[0];
     if (!stage) return { ok: false, error: "Stage not found" };
@@ -265,7 +265,7 @@ const readingSchema = z.object({
 
 export async function recordReading(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
     const raw = Object.fromEntries(formData);
     if (raw.bedId === "") delete raw.bedId;
     raw.isDeviation = raw.isDeviation === "on" || raw.isDeviation === "true" ? "true" : "";
@@ -341,7 +341,7 @@ const completeSchema = z.object({
 
 export async function completeProductionOrder(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
     const raw = Object.fromEntries(formData);
     for (const k of ["laborCost", "overheadCost"]) {
       if (raw[k] === "") delete raw[k];
@@ -518,7 +518,7 @@ async function outstandingIssues(orderId: number, itemId?: number) {
 // against a concurrent Complete on the same order.
 export async function cancelProductionOrder(orderId: number): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
     const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, orderId)))[0];
     if (!order) return { ok: false, error: "Order not found" };
     if (order.status !== "draft" && order.status !== "in_progress") {
@@ -586,7 +586,7 @@ const materialSchema = z.object({
 // toward the batch's traced material cost at Complete.
 export async function issueExtraMaterial(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
     const data = materialSchema.parse(Object.fromEntries(formData));
 
     const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, data.orderId)))[0];
@@ -637,7 +637,7 @@ export async function issueExtraMaterial(formData: FormData): Promise<ActionResu
 // that was consumed — consistent with FIFO issue.
 export async function returnUnusedMaterial(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
     const data = materialSchema.parse(Object.fromEntries(formData));
 
     const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, data.orderId)))[0];
@@ -717,7 +717,7 @@ const updateOrderSchema = orderSchema.omit({ productId: true }).extend({
 // still held (cancel to return it first).
 export async function updateProductionOrder(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
     const data = updateOrderSchema.parse(Object.fromEntries(formData));
 
     const order = (await db.select().from(productionOrders).where(eq(productionOrders.id, data.orderId)))[0];
@@ -832,7 +832,7 @@ const updateReadingSchema = z.object({
 
 export async function updateReading(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
     const raw = Object.fromEntries(formData);
     raw.isDeviation = raw.isDeviation === "on" || raw.isDeviation === "true" ? "true" : "";
     const data = updateReadingSchema.parse(raw);
@@ -863,7 +863,7 @@ export async function updateReading(formData: FormData): Promise<ActionResult> {
 
 export async function deleteReading(readingId: number): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
     const id = z.coerce.number().int().positive().parse(readingId);
 
     const loaded = await loadEditableReading(id, user);

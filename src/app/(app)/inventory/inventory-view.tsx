@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/permissions";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, SlidersHorizontal, AlertTriangle, Download, ArrowLeftRight, Undo2, PackageCheck } from "lucide-react";
@@ -99,6 +100,8 @@ export function InventoryView({
   initialTab: string;
 }) {
   const router = useRouter();
+  const canReceive = useCan("receiving");
+  const canTransfer = useCan("transfer");
   const openPOs = [...new Map(openPOLines.map((l) => [l.poId, { id: l.poId, poNo: l.poNo, vendorName: l.vendorName }])).values()];
 
   // Rewrites the ledger's URL filters (and keeps the Ledger tab open).
@@ -157,6 +160,7 @@ export function InventoryView({
           </p>
         </div>
         <div className="flex gap-2">
+          {canReceive && (
           <FormDialog
             title="Goods Receipt"
             action={createGoodsReceipt}
@@ -175,7 +179,9 @@ export function InventoryView({
               today={today}
             />
           </FormDialog>
+          )}
 
+          {canReceive && (
           <FormDialog
             title="Receive Purchase Order"
             action={receivePurchaseOrder}
@@ -194,7 +200,9 @@ export function InventoryView({
               today={today}
             />
           </FormDialog>
+          )}
 
+          {canTransfer && (
           <FormDialog
             title="Warehouse Transfer"
             action={createTransfer}
@@ -212,6 +220,7 @@ export function InventoryView({
               availableBatches={availableBatches}
             />
           </FormDialog>
+          )}
 
           {user.role === "admin" && (
             <FormDialog

@@ -32,9 +32,10 @@ any of the four.
   `ledger.ts`) — partial writes on error are not acceptable. **Two deliberate exceptions:**
   `procurement/actions.ts` and `production/actions.ts` had their `atomic()` wrappers removed
   on request and now write directly on `db`. Consequences that are live in those two modules,
-  not hypothetical: a FIFO shortage part-way through `startProductionOrder` leaves earlier
-  materials already issued (reverse them with a manual stock adjustment before retrying, or
-  they are consumed twice); a failed line insert in `savePurchaseOrder`'s edit branch leaves
+  not hypothetical: `startProductionOrder` now FIFO-checks every material before issuing any,
+  but a crash *between* its posts can still leave a partial issue (cancelling the order
+  returns it — `cancelProductionOrder` reverses the net outstanding issue and is re-runnable);
+  a failed line insert in `savePurchaseOrder`'s edit branch leaves
   the PO with no lines; and concurrent `completeProductionOrder` calls can collide on the
   `UNIQUE batches.batch_no`. Guard clauses in those two files therefore validate *before* the
   first write and `return { ok: false }` instead of throwing mid-sequence — keep that ordering
@@ -43,9 +44,15 @@ any of the four.
 - **Zod-validate every Server Action's input**, return the shared `ActionResult` type
   (`{ ok: true } | { ok: false; error: string }`, defined in `src/modules/masters/actions.ts`,
   imported everywhere else).
-- **RBAC via `requireUser()` / `requireAdmin()`** (`src/lib/session.ts`) called first thing
-  inside every action — never trust client-side role checks alone (the UI hides buttons the
-  wrong role shouldn't see, but the action re-checks regardless).
+- **RBAC via `requireCapability(cap)` / `requireAdmin()`** (`src/lib/session.ts`) called first
+  thing inside every action — never trust client-side role checks alone (the UI hides buttons
+  the wrong role shouldn't see via `useCan()` from `src/components/permissions.tsx`, but the
+  action re-checks regardless). Roles are `admin | supervisor | qc | store | viewer`; the single
+  role → capability map lives in `src/lib/permissions.ts` (supervisor = production + beds,
+  qc = quality, store = receiving/transfer/purchasing/dispatch, viewer = nothing). A new action
+  picks an existing capability or adds one there — don't scatter `role ===` checks. Bare
+  `requireUser()` is only for things every signed-in user may do (e.g. changing their own
+  password).
 - **FIFO lot selection is centralized** in `pickFifoLots()` (`src/lib/fifo.ts`) — reused by
   production issue, bed maintenance, and warehouse transfers. Don't reimplement FIFO inline.
   Each returned pick carries a `zoneId` (`stock_balances` is keyed on zone as well as lot) —
@@ -170,8 +177,8 @@ any of the four.
   port 3001 on this machine; there is no other host, no CI, and nothing deploys on `git push`.
   The process is normally started by hand as Administrator, so a non-elevated session cannot
   kill or restart it — that step needs the user.
-- **`DATABASE_URL` is the production database.** The local Postgres `urvar_erp` is what the
-  live site serves. There is no separate dev database: any wipe, seed or migration run from
+- **`DATABASE_URL` is the production database.** The local Postgres `urvar_erp_dev` (despite the
+  name) is what the live site serves. There is no separate dev database: any wipe, seed or migration run from
   this repo hits real business data immediately. `urvar_crm` also reads it live over
   `postgres_fdw`. Snapshot before destructive work — there is no `pg_dump` here, so dump every
   table to JSON with the `pg` client (see `backups/`, which is git-ignored).

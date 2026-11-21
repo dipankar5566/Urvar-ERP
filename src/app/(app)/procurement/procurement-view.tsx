@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/permissions";
 import { useState, useTransition } from "react";
 import { Plus, Trash2, Eye } from "lucide-react";
 import { toast } from "sonner";
@@ -60,6 +61,7 @@ export function ProcurementView({
   rateHistory: RateHistoryRow[];
   items: Item[];
 }) {
+  const canBuy = useCan("purchasing");
   return (
     <div>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -69,6 +71,7 @@ export function ProcurementView({
             Vendors, purchase orders, and what&apos;s on order.
           </p>
         </div>
+        {canBuy && (
         <PODialog
           vendors={vendors}
           items={items}
@@ -79,6 +82,7 @@ export function ProcurementView({
             </Button>
           }
         />
+        )}
       </div>
 
       <div className="mt-6 overflow-x-auto rounded-lg border">
@@ -350,6 +354,7 @@ function PODetailDialog({
   isAdmin: boolean;
   trigger: React.ReactNode;
 }) {
+  const canBuy = useCan("purchasing");
   const [open, setOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -434,7 +439,7 @@ function PODetailDialog({
 
             <DialogFooter className="flex-wrap gap-2 sm:justify-between">
               <div className="flex flex-wrap gap-2">
-                {po.status === "draft" && (
+                {canBuy && po.status === "draft" && (
                   <Button
                     variant="outline"
                     size="sm"

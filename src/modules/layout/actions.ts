@@ -14,7 +14,7 @@ import {
   siteFeatures,
   warehouses,
 } from "@/db/schema";
-import { requireUser, requireAdmin } from "@/lib/session";
+import { requireAdmin, requireCapability } from "@/lib/session";
 import { atomic, postTransaction, writeAudit } from "@/lib/ledger";
 import { pickFifoLots } from "@/lib/fifo";
 import type { ActionResult } from "@/modules/masters/actions";
@@ -29,7 +29,7 @@ function fail(e: unknown): ActionResult {
 // order are rejected.
 export async function assignBeds(orderId: number, bedIds: number[]): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("production");
 
     await atomic(async (tx) => {
       const order = (await tx.select().from(productionOrders).where(eq(productionOrders.id, orderId)))[0];
@@ -114,7 +114,7 @@ const maintenanceSchema = z.object({
 // due date is allowed by design; it just resets the rolling schedule.
 export async function logBedMaintenance(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("beds");
     const raw = Object.fromEntries(formData);
     if (raw.itemId === "") delete raw.itemId;
     if (raw.qtyApplied === "") delete raw.qtyApplied;

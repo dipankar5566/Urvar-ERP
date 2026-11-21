@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/permissions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -63,6 +64,7 @@ export function LayoutView({
   canEdit: boolean;
   warehouses: Warehouse[];
 }) {
+  const canBeds = useCan("beds");
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   // Track the selected bed by id, not the object itself — the object goes
@@ -664,6 +666,7 @@ export function LayoutView({
                           </div>
                         );
                       })}
+                      {canBeds && (
                       <MaintenanceDialog
                         bedId={selected.id}
                         items={rawMaterialItems}
@@ -674,6 +677,7 @@ export function LayoutView({
                           </Button>
                         }
                       />
+                      )}
                     </div>
                   </div>
                 ) : (

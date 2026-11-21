@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/permissions";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -65,6 +66,7 @@ export function ProductionView({
   const productFormulas = formulas.filter((f) => f.productId === productId);
   const productTemplates = templates.filter((t) => !t.productId || t.productId === productId);
   const filtered = filter === "all" ? orders : orders.filter((o) => o.status === filter);
+  const canProd = useCan("production");
 
   return (
     <div>
@@ -75,6 +77,7 @@ export function ProductionView({
             Orders drive material issue, batches, and finished goods.
           </p>
         </div>
+        {canProd && (
         <FormDialog
           title="New Production Order"
           action={createProductionOrder}
@@ -183,6 +186,7 @@ export function ProductionView({
             <Textarea id="po-remarks" name="remarks" rows={2} />
           </div>
         </FormDialog>
+        )}
       </div>
 
       <div className="mt-6 flex gap-1.5">

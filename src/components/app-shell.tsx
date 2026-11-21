@@ -19,16 +19,22 @@ import {
   Truck,
   Inbox,
   ListChecks,
+  KeyRound,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { logout } from "@/modules/auth/actions";
+import { logout, changeOwnPassword } from "@/modules/auth/actions";
+import { PermissionsProvider } from "@/components/permissions";
+import { FormDialog } from "@/components/form-dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { can, ROLE_LABELS, type Capability } from "@/lib/permissions";
 import type { SessionUser } from "@/lib/session";
 
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/tasks", label: "My Tasks", icon: ListChecks },
+  { href: "/tasks", label: "My Tasks", icon: ListChecks, capability: "production" as Capability },
   { href: "/production", label: "Production", icon: Factory },
   { href: "/production-requests", label: "Production Requests", icon: Inbox },
   { href: "/layout-map", label: "Site Layout", icon: Map },
@@ -44,7 +50,11 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
   const { resolvedTheme, setTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const nav = NAV.filter((n) => !n.adminOnly || user.role === "admin");
+  const nav = NAV.filter(
+    (n) =>
+      (!n.adminOnly || user.role === "admin") &&
+      (!("capability" in n) || !n.capability || can(user.role, n.capability))
+  );
 
   const sidebar = (
     <div className="flex h-full flex-col">
@@ -80,7 +90,7 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
         <div className="mb-2 flex items-center justify-between">
           <div>
             <div className="text-sm font-medium">{user.name}</div>
-            <div className="text-xs capitalize text-muted-foreground">{user.role}</div>
+            <div className="text-xs text-muted-foreground">{ROLE_LABELS[user.role]}</div>
           </div>
           <Button
             variant="ghost"
@@ -92,6 +102,30 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
             <Moon className="hidden h-4 w-4 dark:block" />
           </Button>
         </div>
+        <FormDialog
+          title="Change password"
+          action={changeOwnPassword}
+          submitLabel="Change password"
+          trigger={
+            <Button variant="ghost" size="sm" className="mb-1 w-full">
+              <KeyRound className="mr-2 h-3.5 w-3.5" />
+              Change password
+            </Button>
+          }
+        >
+          <div className="space-y-2">
+            <Label htmlFor="cp-current">Current password</Label>
+            <Input id="cp-current" name="currentPassword" type="password" autoComplete="current-password" required />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="cp-new">New password</Label>
+            <Input id="cp-new" name="newPassword" type="password" autoComplete="new-password" minLength={6} required />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="cp-confirm">Confirm new password</Label>
+            <Input id="cp-confirm" name="confirmPassword" type="password" autoComplete="new-password" minLength={6} required />
+          </div>
+        </FormDialog>
         <form action={logout}>
           <Button variant="outline" size="sm" className="w-full" type="submit">
             <LogOut className="mr-2 h-3.5 w-3.5" />
@@ -103,6 +137,7 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
   );
 
   return (
+    <PermissionsProvider role={user.role}>
     <div className="flex min-h-screen">
       {/* Desktop sidebar — a visibly distinct, slightly deeper shade than the
           content area (bg-sidebar, not bg-card) is the defining Notion trait. */}
@@ -131,5 +166,6 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
         <main className="flex-1 p-4 md:p-6">{children}</main>
       </div>
     </div>
+    </PermissionsProvider>
   );
 }

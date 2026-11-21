@@ -17,6 +17,7 @@ import {
   users,
 } from "@/db/schema";
 import { requireAdmin } from "@/lib/session";
+import { ROLES } from "@/lib/permissions";
 import { hashPassword } from "@/lib/password";
 import { atomic, writeAudit } from "@/lib/ledger";
 
@@ -223,7 +224,7 @@ const userSchema = z.object({
   name: z.string().trim().min(1, "Name is required"),
   username: z.string().trim().min(3, "Username must be at least 3 characters"),
   password: z.string().optional(),
-  role: z.enum(["admin", "supervisor"]),
+  role: z.enum(ROLES),
   active: z.coerce.boolean().default(true),
 });
 

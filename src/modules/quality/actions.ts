@@ -5,7 +5,7 @@ import { z } from "zod";
 import { eq, and, sql } from "drizzle-orm";
 import { db, type DbOrTx } from "@/db";
 import { lots, batches, batchTestResults, capas } from "@/db/schema";
-import { requireUser } from "@/lib/session";
+import { requireCapability } from "@/lib/session";
 import { atomic, writeAudit } from "@/lib/ledger";
 import { nextDocNumber } from "@/lib/numbering";
 import { writeCrmTraceEvent } from "@/lib/crm-trace";
@@ -29,7 +29,7 @@ const inspectionSchema = z.object({
 
 export async function recordLotInspection(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     const raw = Object.fromEntries(formData);
     for (const k of ["moisturePct", "foreignMatterPct", "odour", "visualCondition"]) {
       if (raw[k] === "") delete raw[k];
@@ -109,7 +109,7 @@ async function transitionBatch(
 
 export async function collectSample(batchId: number): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     await atomic((tx) =>
       transitionBatch(tx, batchId, ["pending"], "sample_collected", user.id, "quality.collect_sample")
     );
@@ -124,7 +124,7 @@ export async function collectSample(batchId: number): Promise<ActionResult> {
 
 export async function startTesting(batchId: number): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     await atomic((tx) =>
       transitionBatch(
         tx,
@@ -168,7 +168,7 @@ const testResultSchema = z.object({
 
 export async function recordTestResult(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     const raw = Object.fromEntries(formData);
     if (raw.value === "") delete raw.value;
     const data = testResultSchema.parse(raw);
@@ -209,7 +209,7 @@ export async function recordTestResult(formData: FormData): Promise<ActionResult
 
 export async function releaseBatch(batchId: number): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     const resultCount = (
       await db.select({ n: sql<number>`count(*)` }).from(batchTestResults).where(eq(batchTestResults.batchId, batchId))
     )[0]!.n;
@@ -235,7 +235,7 @@ const holdSchema = z.object({
 
 export async function holdBatch(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     const data = holdSchema.parse(Object.fromEntries(formData));
     await atomic((tx) =>
       transitionBatch(
@@ -259,7 +259,7 @@ export async function holdBatch(formData: FormData): Promise<ActionResult> {
 
 export async function retestBatch(batchId: number): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     await atomic((tx) =>
       transitionBatch(tx, batchId, ["hold"], "testing", user.id, "quality.retest_batch")
     );
@@ -284,7 +284,7 @@ const capaSchema = z.object({
 
 export async function createCapa(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     const raw = Object.fromEntries(formData);
     for (const k of ["linkedBatchId", "linkedLotId", "responsibleUserId", "deadline"]) {
       if (raw[k] === "") delete raw[k];
@@ -335,7 +335,7 @@ const updateCapaSchema = z.object({
 
 export async function updateCapa(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     const raw = Object.fromEntries(formData);
     for (const k of ["responsibleUserId", "deadline"]) {
       if (raw[k] === "") delete raw[k];
@@ -381,7 +381,7 @@ const closeCapaSchema = z.object({
 
 export async function closeCapa(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("quality");
     const data = closeCapaSchema.parse(Object.fromEntries(formData));
 
     const capa = (await db.select().from(capas).where(eq(capas.id, data.capaId)))[0];

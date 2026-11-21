@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/permissions";
 import { useTransition } from "react";
 import { toast } from "sonner";
 import { FlaskConical, Loader2 } from "lucide-react";
@@ -54,6 +55,7 @@ export function BatchQcSection({
   qcStatus: string;
   results: BatchTestResultRow[];
 }) {
+  const canQc = useCan("quality");
   const [pending, startTransition] = useTransition();
 
   function run(fn: () => Promise<{ ok: boolean; error?: string }>, successMsg: string) {
@@ -68,6 +70,7 @@ export function BatchQcSection({
     <Card className="mt-4">
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle className="text-base">Quality Control</CardTitle>
+        {canQc && (
         <div className="flex gap-1.5">
           {qcStatus === "pending" && (
             <Button
@@ -116,6 +119,7 @@ export function BatchQcSection({
             </Button>
           )}
         </div>
+        )}
       </CardHeader>
       <CardContent>
         {results.length === 0 ? (

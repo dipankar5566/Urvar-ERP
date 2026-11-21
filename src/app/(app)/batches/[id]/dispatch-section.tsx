@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/permissions";
 import { Truck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,7 +29,8 @@ export function DispatchSection({
   uom: string;
 }) {
   const badge = DISPATCH_BADGE[dispatchStatus] ?? DISPATCH_BADGE.in_stock;
-  const canDispatch = qcStatus === "released" && dispatchStatus !== "dispatched";
+  const allowed = useCan("dispatch");
+  const canDispatch = allowed && qcStatus === "released" && dispatchStatus !== "dispatched";
 
   return (
     <Card className="mt-4">

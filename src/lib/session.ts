@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "crypto";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { eq } from "drizzle-orm";
+import { can, type Capability, type Role } from "@/lib/permissions";
 
 const SESSION_COOKIE = "urvar_session";
 const SECRET = process.env.SESSION_SECRET ?? "urvar-dev-secret-change-in-production";
@@ -12,7 +13,7 @@ export type SessionUser = {
   id: number;
   name: string;
   username: string;
-  role: "admin" | "supervisor";
+  role: Role;
 };
 
 function sign(payload: string): string {
@@ -66,6 +67,14 @@ export async function getSessionUser(): Promise<SessionUser | null> {
 export async function requireUser(): Promise<SessionUser> {
   const user = await getSessionUser();
   if (!user) throw new Error("Not authenticated");
+  return user;
+}
+
+// Server-side enforcement of the role → capability map in lib/permissions.ts.
+// Call first thing in every action that isn't admin-only.
+export async function requireCapability(capability: Capability): Promise<SessionUser> {
+  const user = await requireUser();
+  if (!can(user.role, capability)) throw new Error("Your role doesn't allow this action");
   return user;
 }
 

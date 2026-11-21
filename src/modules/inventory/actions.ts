@@ -14,7 +14,7 @@ import {
   purchaseOrderLines,
   inventoryTransactions,
 } from "@/db/schema";
-import { requireUser, requireAdmin } from "@/lib/session";
+import { requireAdmin, requireCapability } from "@/lib/session";
 import { atomic, postTransaction, writeAudit } from "@/lib/ledger";
 import { nextDocNumber } from "@/lib/numbering";
 import { pickFifoLots } from "@/lib/fifo";
@@ -76,7 +76,7 @@ const receiptSchema = z.object({
 
 export async function createGoodsReceipt(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("receiving");
     const raw = Object.fromEntries(formData);
     for (const k of ["zoneId", "poLineId", "vendorId", "supplierName", "rate"]) {
       if (raw[k] === "") delete raw[k];
@@ -205,7 +205,7 @@ const receivePoSchema = z.object({
 // the same per-line 10% over-receipt limit. Lines left blank or 0 are skipped.
 export async function receivePurchaseOrder(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("receiving");
     const raw = Object.fromEntries(formData);
     if (raw.zoneId === "") delete raw.zoneId;
     const data = receivePoSchema.parse(raw);
@@ -474,7 +474,7 @@ const transferSchema = z.object({
 
 export async function createTransfer(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("transfer");
     const raw = Object.fromEntries(formData);
     for (const k of ["batchId", "fromZoneId", "toZoneId"]) {
       if (raw[k] === "") delete raw[k];

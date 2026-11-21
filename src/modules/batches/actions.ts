@@ -5,7 +5,7 @@ import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { batches, items, inventoryTransactions } from "@/db/schema";
-import { requireUser } from "@/lib/session";
+import { requireCapability } from "@/lib/session";
 import { atomic, postTransaction, writeAudit } from "@/lib/ledger";
 import { writeCrmTraceEvent } from "@/lib/crm-trace";
 import type { ActionResult } from "@/modules/masters/actions";
@@ -28,7 +28,7 @@ const dispatchSchema = z.object({
 // follows.
 export async function markBatchDispatched(formData: FormData): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("dispatch");
     const data = dispatchSchema.parse(Object.fromEntries(formData));
 
     await atomic(async (tx) => {

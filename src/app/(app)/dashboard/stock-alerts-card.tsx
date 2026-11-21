@@ -9,6 +9,7 @@ import type { Vendor, Item } from "@/modules/masters/types";
 import type { RateHistoryRow } from "@/modules/procurement/queries";
 import type { DashboardData } from "@/modules/dashboard/queries";
 import { fmtQty } from "@/lib/format";
+import { useCan } from "@/components/permissions";
 
 export function StockAlertsCard({
   lowStock,
@@ -23,6 +24,7 @@ export function StockAlertsCard({
   items: Item[];
   rateHistory: RateHistoryRow[];
 }) {
+  const canBuy = useCan("purchasing");
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
@@ -48,7 +50,7 @@ export function StockAlertsCard({
                   <span className="ml-auto font-mono text-muted-foreground">
                     {fmtQty(s.qty)} / {fmtQty(s.reorderLevel)} {s.uom}
                   </span>
-                  {vendors.length > 0 && (
+                  {canBuy && vendors.length > 0 && (
                     <PODialog
                       vendors={vendors}
                       items={items}

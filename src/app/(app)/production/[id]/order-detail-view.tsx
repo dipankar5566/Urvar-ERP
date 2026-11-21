@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/permissions";
 import { useTransition, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -84,6 +85,7 @@ export function OrderDetailView({
   issuableItems: IssuableItem[];
 }) {
   const { order, stages, readings, materials, batch } = detail;
+  const canProd = useCan("production");
   const stageStatus = new Map(stages.map((s) => [s.id, s.status]));
   const canEditReading = (r: (typeof readings)[number]) =>
     user.role === "admin" || (r.recordedBy === user.id && stageStatus.get(r.orderStageId) === "in_progress");
@@ -130,7 +132,7 @@ export function OrderDetailView({
             ) : (
               <span className="text-muted-foreground">none assigned</span>
             )}
-            {(order.status === "draft" || order.status === "in_progress") && (
+            {canProd && (order.status === "draft" || order.status === "in_progress") && (
               <BedAssignDialog
                 orderId={order.id}
                 bedOptions={bedOptions}
@@ -142,7 +144,7 @@ export function OrderDetailView({
         </div>
 
         <div className="flex gap-2">
-          {order.status === "draft" && (
+          {canProd && order.status === "draft" && (
             <>
               <Button
                 size="sm"
@@ -158,10 +160,10 @@ export function OrderDetailView({
               <CancelOrderDialog orderId={order.id} orderNo={order.orderNo} inProgress={false} />
             </>
           )}
-          {order.status === "in_progress" && (
+          {canProd && order.status === "in_progress" && (
             <CancelOrderDialog orderId={order.id} orderNo={order.orderNo} inProgress />
           )}
-          {order.status === "in_progress" && (
+          {canProd && order.status === "in_progress" && (
             <FormDialog
               title="Complete Production"
               action={completeProductionOrder}
@@ -242,7 +244,7 @@ export function OrderDetailView({
                       {stage.requiresReadings && (
                         <Thermometer className="h-3.5 w-3.5 text-muted-foreground" />
                       )}
-                      {isActive && (
+                      {canProd && isActive && (
                         <div className="ml-auto flex gap-1.5">
                           {stage.requiresReadings && (
                             <ReadingDialog
@@ -291,7 +293,7 @@ export function OrderDetailView({
         <Card className="mt-4">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-base">Materials Issued</CardTitle>
-            {order.status === "in_progress" && (
+            {canProd && order.status === "in_progress" && (
               <div className="flex gap-1.5">
                 <MaterialDialog
                   mode="issue"
@@ -348,7 +350,7 @@ export function OrderDetailView({
                   <span className="text-xs text-muted-foreground">by {r.recordedByName}</span>
                   {r.notes && <span className="text-xs text-muted-foreground">— {r.notes}</span>}
                   {r.isDeviation && <Badge variant="destructive" className="text-[10px]">Deviation</Badge>}
-                  {canEditReading(r) && (
+                  {canProd && canEditReading(r) && (
                     <span className="ml-auto flex gap-0.5">
                       <EditReadingDialog reading={r} />
                       <DeleteReadingButton readingId={r.id} label={`${r.parameter} ${r.value}${r.unit ?? ""}`} />

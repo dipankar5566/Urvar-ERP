@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { purchaseOrders, purchaseOrderLines } from "@/db/schema";
-import { requireUser, requireAdmin } from "@/lib/session";
+import { requireAdmin, requireCapability } from "@/lib/session";
 import { writeAudit } from "@/lib/ledger";
 import { nextDocNumber } from "@/lib/numbering";
 import type { ActionResult } from "@/modules/masters/actions";
@@ -44,7 +44,7 @@ export async function savePurchaseOrder(payload: {
   lines: { itemId: number; qty: number; uom: string; rate: number }[];
 }): Promise<ActionResult> {
   try {
-    const user = await requireUser();
+    const user = await requireCapability("purchasing");
     const data = poSchema.parse(payload);
 
     if (data.id) {

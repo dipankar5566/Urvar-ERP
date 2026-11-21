@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { productionRequests } from "@/db/schema";
-import { requireUser } from "@/lib/session";
+import { requireCapability } from "@/lib/session";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
@@ -18,7 +18,7 @@ function fail(e: unknown): ActionResult {
 // for every other (non-CRM-originated) order.
 export async function convertProductionRequest(requestId: number, orderId: number): Promise<ActionResult> {
   try {
-    await requireUser();
+    await requireCapability("production");
     await db
       .update(productionRequests)
       .set({ status: "converted", convertedOrderId: orderId })
@@ -37,7 +37,7 @@ const dismissSchema = z.object({
 
 export async function dismissProductionRequest(formData: FormData): Promise<ActionResult> {
   try {
-    await requireUser();
+    await requireCapability("production");
     const data = dismissSchema.parse(Object.fromEntries(formData));
     await db
       .update(productionRequests)

@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/permissions";
 import Link from "next/link";
 import {
   Table,
@@ -19,6 +20,7 @@ import { fmtQty } from "@/lib/format";
 import { fmtDateTime } from "@/lib/dates";
 
 export function ProductionRequestsView({ requests }: { requests: PendingProductionRequest[] }) {
+  const canProd = useCan("production");
   return (
     <div>
       <div>
@@ -64,6 +66,8 @@ export function ProductionRequestsView({ requests }: { requests: PendingProducti
                 </TableCell>
                 <TableCell className="text-sm text-muted-foreground">{fmtDateTime(r.createdAt)}</TableCell>
                 <TableCell className="flex justify-end gap-2">
+                  {canProd && (
+                  <>
                   <Link
                     href={`/production?requestId=${r.id}&productId=${r.productId}&qty=${r.requestedQty}`}
                     className={buttonVariants({ size: "sm" })}
@@ -86,6 +90,8 @@ export function ProductionRequestsView({ requests }: { requests: PendingProducti
                       <Textarea id={`dismiss-reason-${r.id}`} name="reason" rows={2} required />
                     </div>
                   </FormDialog>
+                  </>
+                  )}
                 </TableCell>
               </TableRow>
             ))}

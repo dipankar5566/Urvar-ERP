@@ -1,5 +1,6 @@
 "use client";
 
+import { ROLES, ROLE_LABELS } from "@/lib/permissions";
 import { Plus, Pencil } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -343,7 +344,7 @@ export function MastersView(props: {
                   <TableRow key={u.id}>
                     <TableCell className="font-medium">{u.name}</TableCell>
                     <TableCell>{u.username}</TableCell>
-                    <TableCell className="capitalize">{u.role}</TableCell>
+                    <TableCell>{ROLE_LABELS[u.role]}</TableCell>
                     <TableCell>
                       <Badge variant={u.active ? "secondary" : "destructive"}>
                         {u.active ? "Active" : "Disabled"}
@@ -572,8 +573,11 @@ function UserDialog({ user, trigger }: { user?: SafeUser; trigger: React.ReactNo
         <div className="space-y-2">
           <Label htmlFor="u-role">Role</Label>
           <NativeSelect id="u-role" name="role" defaultValue={user?.role ?? "supervisor"}>
-            <option value="supervisor">Supervisor</option>
-            <option value="admin">Admin</option>
+            {ROLES.map((r) => (
+              <option key={r} value={r}>
+                {ROLE_LABELS[r]}
+              </option>
+            ))}
           </NativeSelect>
         </div>
         <div className="flex items-end gap-2 pb-1">
