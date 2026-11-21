@@ -290,3 +290,24 @@ live `.next`). Add a throwaway admin user in the clone (scrypt `salt:hash`, see
   be renamed into `.next`. Use it only to prove the build passes, then deploy with the normal
   `npx next build` + `npx pm2 restart urvar-erp` back to back.
 - Port 3002 is taken on this machine.
+
+## Gotchas found in Releases 2–3
+
+- **Drizzle drops the table name in join-less selects.** `` sql`... WHERE sr.x = ${orderStages.id}` ``
+  inside a correlated subquery renders as a bare `"id"` when the outer select has no join, so it
+  binds to the *subquery's* table and silently returns 0 / null. Write the column literally
+  (`order_stages.id`) in correlated subqueries. Found in `tasks/queries.ts`.
+- **Raw `sql` timestamptz values come back as JS `Date`**, not strings, and `parseStoredDate` throws
+  on them. Select `extract(epoch FROM ...) * 1000` with `mapWith(Number)` instead.
+- **A render error during a server action's refresh is not an HTTP failure.** The 4xx/5xx listener
+  stays quiet and the page just keeps its old content. After an action, `page.reload()` and assert
+  the new state from a fresh render too.
+- **Next's dev error overlay is also `role="dialog"`.** Locate app dialogs with
+  `[data-slot=dialog-content]`, not `[role=dialog]`, or "wait for dialog detached" hangs.
+- **Base UI warns when an uncontrolled field's `defaultValue` changes while mounted**, e.g. an edit
+  dialog still open during the post-save revalidate. Freeze defaults with a lazy `useState` in a
+  child component (see `EditOrderFields`, `QtyInput`), and fail verify runs on any console message
+  containing "Base UI".
+- `release2-verify.mjs` / `release3-verify.mjs` need a fresh clone per run (they insert fixed
+  document numbers). Stop the dev server before re-cloning, because `DROP DATABASE` fails while it
+  holds connections.

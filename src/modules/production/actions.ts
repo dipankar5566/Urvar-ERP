@@ -243,6 +243,8 @@ export async function completeStage(stageId: number, notes?: string): Promise<Ac
     });
 
     revalidatePath("/production");
+    revalidatePath(`/production/${stage.orderId}`);
+    revalidatePath("/tasks");
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -319,6 +321,7 @@ export async function recordReading(formData: FormData): Promise<ActionResult> {
 
     revalidatePath("/production");
     revalidatePath("/layout-map");
+    revalidatePath("/tasks");
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -563,6 +566,7 @@ export async function cancelProductionOrder(orderId: number): Promise<ActionResu
     revalidatePath("/inventory");
     revalidatePath("/dashboard");
     revalidatePath("/layout-map");
+    revalidatePath("/tasks");
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -850,6 +854,7 @@ export async function updateReading(formData: FormData): Promise<ActionResult> {
 
     revalidatePath(`/production/${stage?.orderId}`);
     revalidatePath("/layout-map");
+    revalidatePath("/tasks");
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -876,6 +881,7 @@ export async function deleteReading(readingId: number): Promise<ActionResult> {
 
     revalidatePath(`/production/${stage?.orderId}`);
     revalidatePath("/layout-map");
+    revalidatePath("/tasks");
     return { ok: true };
   } catch (e) {
     return fail(e);

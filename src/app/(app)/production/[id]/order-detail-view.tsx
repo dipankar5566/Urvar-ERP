@@ -36,8 +36,6 @@ import {
 } from "@/components/ui/dialog";
 import {
   startProductionOrder,
-  completeStage,
-  recordReading,
   completeProductionOrder,
   cancelProductionOrder,
   updateProductionOrder,
@@ -48,6 +46,7 @@ import {
 } from "@/modules/production/actions";
 import type { SessionUser } from "@/lib/session";
 import { assignBeds } from "@/modules/layout/actions";
+import { ReadingDialog, CompleteStageButton } from "../stage-controls";
 import type { OrderDetail } from "@/modules/production/queries";
 import { STATUS_BADGE } from "@/modules/production/badges";
 import { fmtDateTime } from "@/lib/dates";
@@ -251,16 +250,11 @@ export function OrderDetailView({
                               assignedBeds={bedOptions.filter((b) => assignedBedIds.includes(b.id))}
                             />
                           )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={pending}
-                            onClick={() =>
-                              run(() => completeStage(stage.id), `${stage.name} completed`)
-                            }
-                          >
-                            <Check className="mr-1 h-3.5 w-3.5" /> Done
-                          </Button>
+                          <CompleteStageButton
+                            stageId={stage.id}
+                            stageName={stage.name}
+                            missingReadings={stage.requiresReadings && stageReadingRows.length === 0}
+                          />
                         </div>
                       )}
                     </div>
@@ -775,73 +769,5 @@ function BedAssignDialog({
         </div>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function ReadingDialog({
-  stageId,
-  assignedBeds,
-}: {
-  stageId: number;
-  assignedBeds: BedOption[];
-}) {
-  const [parameter, setParameter] = useState("temperature");
-  return (
-    <FormDialog
-      title="Record Reading"
-      action={recordReading}
-      submitLabel="Record"
-      trigger={
-        <Button size="sm" variant="outline">
-          <Thermometer className="mr-1 h-3.5 w-3.5" /> Reading
-        </Button>
-      }
-    >
-      <input type="hidden" name="stageId" value={stageId} />
-      {assignedBeds.length === 1 && <input type="hidden" name="bedId" value={assignedBeds[0].id} />}
-      {assignedBeds.length >= 2 && (
-        <div className="space-y-2">
-          <Label htmlFor="rd-bed">Bed</Label>
-          <NativeSelect id="rd-bed" name="bedId" required>
-            {assignedBeds.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.code}
-              </option>
-            ))}
-          </NativeSelect>
-        </div>
-      )}
-      <div className="grid grid-cols-2 gap-3">
-        <div className="space-y-2">
-          <Label htmlFor="rd-param">Parameter</Label>
-          <NativeSelect
-            id="rd-param"
-            name="parameter"
-            value={parameter}
-            onChange={(e) => setParameter(e.target.value)}
-          >
-            <option value="temperature">Temperature (°C)</option>
-            <option value="moisture">Moisture (%)</option>
-            <option value="ph">pH</option>
-            <option value="turning">Turning (count)</option>
-            <option value="other">Other</option>
-          </NativeSelect>
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="rd-value">Value</Label>
-          <Input id="rd-value" name="value" type="number" step="any" required />
-        </div>
-      </div>
-      <div className="space-y-2">
-        <Label htmlFor="rd-notes">Notes</Label>
-        <Textarea id="rd-notes" name="notes" rows={2} />
-      </div>
-      <div className="flex items-center gap-2">
-        <input id="rd-deviation" name="isDeviation" type="checkbox" className="h-4 w-4" />
-        <Label htmlFor="rd-deviation" className="font-normal">
-          This is a deviation (out of expected range)
-        </Label>
-      </div>
-    </FormDialog>
   );
 }

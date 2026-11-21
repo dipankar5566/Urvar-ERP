@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, SlidersHorizontal, AlertTriangle, Download, ArrowLeftRight, Undo2 } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Plus, SlidersHorizontal, AlertTriangle, Download, ArrowLeftRight, Undo2, PackageCheck } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Table,
@@ -22,6 +23,7 @@ import {
   createAdjustment,
   createTransfer,
   voidGoodsReceipt,
+  receivePurchaseOrder,
 } from "@/modules/inventory/actions";
 import { categoryLabel, type Item, type Warehouse, type WarehouseZone } from "@/modules/masters/types";
 import type {
@@ -33,6 +35,7 @@ import type {
   AgingBucket,
   StockTrend,
   ReceiptRow,
+  LedgerFilters,
 } from "@/modules/inventory/queries";
 import { StockTrendCard } from "./stock-trend-card";
 import type { OpenPOLineRow } from "@/modules/procurement/queries";
@@ -50,6 +53,7 @@ const TXN_LABELS: Record<string, string> = {
   adjustment: "Adjustment",
   transfer_out: "Transfer Out",
   transfer_in: "Transfer In",
+  dispatch_out: "Dispatch",
 };
 
 const BUCKET_VARIANT: Record<AgingBucket, "secondary" | "outline" | "destructive"> = {
@@ -72,6 +76,10 @@ export function InventoryView({
   openPOLines,
   stockTrend,
   receipts,
+  transactionCount,
+  ledgerFilters,
+  ledgerLimit,
+  initialTab,
 }: {
   user: SessionUser;
   stock: StockRow[];
@@ -85,7 +93,29 @@ export function InventoryView({
   openPOLines: OpenPOLineRow[];
   stockTrend: StockTrend;
   receipts: ReceiptRow[];
+  transactionCount: number;
+  ledgerFilters: LedgerFilters;
+  ledgerLimit: number;
+  initialTab: string;
 }) {
+  const router = useRouter();
+  const openPOs = [...new Map(openPOLines.map((l) => [l.poId, { id: l.poId, poNo: l.poNo, vendorName: l.vendorName }])).values()];
+
+  // Rewrites the ledger's URL filters (and keeps the Ledger tab open).
+  function setLedger(patch: Record<string, string | number | undefined>) {
+    const current: Record<string, string | number | undefined> = {
+      ledgerItem: ledgerFilters.itemId,
+      ledgerType: ledgerFilters.type,
+      ledgerFrom: ledgerFilters.from,
+      ledgerTo: ledgerFilters.to,
+      ledgerLimit: ledgerLimit === 200 ? undefined : ledgerLimit,
+      ...patch,
+    };
+    const params = new URLSearchParams({ tab: "ledger" });
+    for (const [k, v] of Object.entries(current)) if (v !== undefined && v !== "") params.set(k, String(v));
+    router.replace(`/inventory?${params}`, { scroll: false });
+  }
+  const filtersActive = !!(ledgerFilters.itemId || ledgerFilters.type || ledgerFilters.from || ledgerFilters.to);
   const receivableItems = items.filter((i) => i.category !== "finished_good" && i.active);
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
@@ -147,6 +177,25 @@ export function InventoryView({
           </FormDialog>
 
           <FormDialog
+            title="Receive Purchase Order"
+            action={receivePurchaseOrder}
+            submitLabel="Receive"
+            trigger={
+              <Button size="sm" variant="outline" disabled={openPOs.length === 0}>
+                <PackageCheck className="mr-1 h-4 w-4" /> Receive PO
+              </Button>
+            }
+          >
+            <ReceivePOFields
+              openPOs={openPOs}
+              openPOLines={openPOLines}
+              warehouses={warehouses}
+              zones={zones}
+              today={today}
+            />
+          </FormDialog>
+
+          <FormDialog
             title="Warehouse Transfer"
             action={createTransfer}
             submitLabel="Transfer"
@@ -186,7 +235,7 @@ export function InventoryView({
         </div>
       </div>
 
-      <Tabs defaultValue="stock" className="mt-6">
+      <Tabs defaultValue={initialTab} className="mt-6">
         <TabsList>
           <TabsTrigger value="stock">Stock</TabsTrigger>
           <TabsTrigger value="ledger">Ledger</TabsTrigger>
@@ -255,10 +304,70 @@ export function InventoryView({
         </TabsContent>
 
         <TabsContent value="ledger" className="mt-4 space-y-3">
-          <div className="flex justify-end">
-            <Button size="sm" variant="outline" onClick={exportLedgerCsv}>
-              <Download className="mr-1 h-4 w-4" /> Export CSV
-            </Button>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="space-y-1">
+              <Label htmlFor="lf-item" className="text-xs">Item</Label>
+              <NativeSelect
+                id="lf-item"
+                value={ledgerFilters.itemId ?? ""}
+                onChange={(e) => setLedger({ ledgerItem: e.target.value || undefined, ledgerLimit: undefined })}
+              >
+                <option value="">All items</option>
+                {items.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.name}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="lf-type" className="text-xs">Type</Label>
+              <NativeSelect
+                id="lf-type"
+                value={ledgerFilters.type ?? ""}
+                onChange={(e) => setLedger({ ledgerType: e.target.value || undefined, ledgerLimit: undefined })}
+              >
+                <option value="">All types</option>
+                {Object.entries(TXN_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="lf-from" className="text-xs">From</Label>
+              <Input
+                id="lf-from"
+                type="date"
+                className="w-auto"
+                value={ledgerFilters.from ?? ""}
+                onChange={(e) => setLedger({ ledgerFrom: e.target.value || undefined, ledgerLimit: undefined })}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="lf-to" className="text-xs">To</Label>
+              <Input
+                id="lf-to"
+                type="date"
+                className="w-auto"
+                value={ledgerFilters.to ?? ""}
+                onChange={(e) => setLedger({ ledgerTo: e.target.value || undefined, ledgerLimit: undefined })}
+              />
+            </div>
+            {filtersActive && (
+              <Button size="sm" variant="ghost" onClick={() => router.replace("/inventory?tab=ledger", { scroll: false })}>
+                Clear
+              </Button>
+            )}
+            <div className="ml-auto flex items-center gap-2">
+              <span className="text-xs text-muted-foreground" data-testid="ledger-count">
+                {transactions.length} of {transactionCount}
+              </span>
+              <Button size="sm" variant="outline" onClick={exportLedgerCsv}>
+                <Download className="mr-1 h-4 w-4" /> Export CSV
+              </Button>
+            </div>
           </div>
           <div className="overflow-x-auto rounded-lg border">
             <Table>
@@ -304,6 +413,13 @@ export function InventoryView({
               </TableBody>
             </Table>
           </div>
+          {transactions.length < transactionCount && (
+            <div className="flex justify-center">
+              <Button size="sm" variant="outline" onClick={() => setLedger({ ledgerLimit: ledgerLimit + 200 })}>
+                Show more
+              </Button>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="receipts" className="mt-4">
@@ -677,6 +793,91 @@ function GoodsReceiptFields({
 // Uncontrolled quantity input whose default is frozen at mount (lazy useState
 // initializer, never re-synced from props). Remount it via `key` to pick up a
 // new default deliberately — see the comment at its call site.
+// One delivery against one PO: every open line gets a quantity box,
+// pre-filled with what's still outstanding (clear or zero a line to skip it).
+function ReceivePOFields({
+  openPOs,
+  openPOLines,
+  warehouses,
+  zones,
+  today,
+}: {
+  openPOs: { id: number; poNo: string; vendorName: string }[];
+  openPOLines: OpenPOLineRow[];
+  warehouses: Warehouse[];
+  zones: WarehouseZone[];
+  today: string;
+}) {
+  const [poId, setPoId] = useState<number>(openPOs[0]?.id ?? 0);
+  const [warehouseId, setWarehouseId] = useState<number>(warehouses[0]?.id ?? 0);
+  const lines = openPOLines.filter((l) => l.poId === poId);
+  return (
+    <>
+      <div className="space-y-2">
+        <Label htmlFor="rp-po">Purchase Order</Label>
+        <NativeSelect id="rp-po" name="poId" value={poId} onChange={(e) => setPoId(Number(e.target.value))} required>
+          {openPOs.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.poNo} — {p.vendorName}
+            </option>
+          ))}
+        </NativeSelect>
+      </div>
+      <div className="space-y-2" key={poId}>
+        {lines.map((l) => (
+          <div key={l.id} className="grid grid-cols-[1fr_8rem] items-center gap-2">
+            <Label htmlFor={`rp-qty-${l.id}`} className="font-normal">
+              {l.itemName}
+              <span className="block text-xs text-muted-foreground">
+                {fmtQty(l.qty - l.receivedQty)} {l.uom} outstanding
+              </span>
+            </Label>
+            <LineQtyInput id={`rp-qty-${l.id}`} name={`qty_${l.id}`} defaultQty={Number((l.qty - l.receivedQty).toFixed(3))} />
+          </div>
+        ))}
+        <p className="text-xs text-muted-foreground">Clear a line to skip it. Up to 10% over the ordered quantity is accepted per line.</p>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-2">
+          <Label htmlFor="rp-wh">Warehouse</Label>
+          <NativeSelect
+            id="rp-wh"
+            name="warehouseId"
+            value={warehouseId}
+            onChange={(e) => setWarehouseId(Number(e.target.value))}
+            required
+          >
+            {warehouses.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="rp-date">Received date</Label>
+          <Input id="rp-date" name="receivedDate" type="date" defaultValue={today} required />
+        </div>
+      </div>
+      <ZoneSelect id="rp-zone" name="zoneId" label="Zone (optional)" warehouseId={warehouseId} zones={zones} />
+      <div className="space-y-2">
+        <Label htmlFor="rp-vehicle">Vehicle no. (optional)</Label>
+        <Input id="rp-vehicle" name="vehicleNo" />
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor="rp-remarks">Remarks</Label>
+        <Textarea id="rp-remarks" name="remarks" rows={2} />
+      </div>
+    </>
+  );
+}
+
+// Default frozen at mount — see QtyInput.
+function LineQtyInput({ id, name, defaultQty }: { id: string; name: string; defaultQty: number }) {
+  const [frozenDefault] = useState(defaultQty);
+  return <Input id={id} name={name} type="number" min={0} step="any" defaultValue={frozenDefault} />;
+}
+
 function QtyInput({ defaultQty }: { defaultQty?: number }) {
   const [frozenDefault] = useState(defaultQty);
   return (

@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
-import { db } from "@/db";
+import { db, type Tx } from "@/db";
 import {
   items,
   lots,
@@ -29,6 +29,32 @@ function fail(e: unknown): ActionResult {
 // Fraction over a PO line's ordered qty a receipt may go. Mirrored as a hint
 // in the receipt dialog; keep the two in step.
 const OVER_RECEIPT_TOLERANCE = 0.1;
+
+type PO = typeof purchaseOrders.$inferSelect;
+type POLine = typeof purchaseOrderLines.$inferSelect;
+
+// Error message if receiving `qty` more on this line would go past the
+// tolerance, else null.
+function overReceiptError(po: PO, line: POLine, qty: number, uom: string, itemName?: string): string | null {
+  const maxReceivable = line.qty * (1 + OVER_RECEIPT_TOLERANCE) - line.receivedQty;
+  if (qty <= maxReceivable + 1e-9) return null;
+  return (
+    `Receipt${itemName ? ` of ${itemName}` : ""} exceeds ${po.poNo} by more than ${OVER_RECEIPT_TOLERANCE * 100}% — ordered ` +
+    `${line.qty}, already received ${line.receivedQty}, at most ` +
+    `${Math.max(0, Number(maxReceivable.toFixed(3)))} ${uom} more can be received`
+  );
+}
+
+// PO status from its lines' received quantities, after a receipt.
+async function recomputePoStatus(tx: Tx, po: PO) {
+  const lines = await tx.select().from(purchaseOrderLines).where(eq(purchaseOrderLines.poId, po.id));
+  const allReceived = lines.every((l) => l.receivedQty >= l.qty - 1e-9);
+  const anyReceived = lines.some((l) => l.receivedQty > 1e-9);
+  const nextStatus = allReceived ? "closed" : anyReceived ? "partially_received" : "approved";
+  if (nextStatus !== po.status) {
+    await tx.update(purchaseOrders).set({ status: nextStatus }).where(eq(purchaseOrders.id, po.id));
+  }
+}
 
 const receiptSchema = z.object({
   itemId: z.coerce.number().min(1, "Item is required"),
@@ -82,16 +108,8 @@ export async function createGoodsReceipt(formData: FormData): Promise<ActionResu
 
       // Up to 10% over the ordered quantity is accepted (load / weighbridge
       // variance); beyond that the receipt is refused.
-      const maxReceivable = poLine.qty * (1 + OVER_RECEIPT_TOLERANCE) - poLine.receivedQty;
-      if (data.qty > maxReceivable + 1e-9) {
-        return {
-          ok: false,
-          error:
-            `Receipt exceeds ${po.poNo} by more than ${OVER_RECEIPT_TOLERANCE * 100}% — ordered ` +
-            `${poLine.qty}, already received ${poLine.receivedQty}, at most ` +
-            `${Math.max(0, Number(maxReceivable.toFixed(3)))} ${item.uom} more can be received`,
-        };
-      }
+      const overError = overReceiptError(po, poLine, data.qty, item.uom);
+      if (overError) return { ok: false, error: overError };
     }
 
     let vendor: typeof vendors.$inferSelect | undefined;
@@ -146,18 +164,11 @@ export async function createGoodsReceipt(formData: FormData): Promise<ActionResu
 
       // Fold the receipt into the PO's fulfillment tally and recompute status.
       if (poLine && po) {
-        const newReceived = poLine.receivedQty + data.qty;
-        await tx.update(purchaseOrderLines).set({ receivedQty: newReceived }).where(eq(purchaseOrderLines.id, poLine.id));
-
-        const siblingLines = (
-          await tx.select().from(purchaseOrderLines).where(eq(purchaseOrderLines.poId, poLine.poId))
-        ).map((l) => (l.id === poLine!.id ? { ...l, receivedQty: newReceived } : l));
-        const allReceived = siblingLines.every((l) => l.receivedQty >= l.qty - 1e-9);
-        const anyReceived = siblingLines.some((l) => l.receivedQty > 1e-9);
-        const nextStatus = allReceived ? "closed" : anyReceived ? "partially_received" : "approved";
-        if (nextStatus !== po.status) {
-          await tx.update(purchaseOrders).set({ status: nextStatus }).where(eq(purchaseOrders.id, poLine.poId));
-        }
+        await tx
+          .update(purchaseOrderLines)
+          .set({ receivedQty: poLine.receivedQty + data.qty })
+          .where(eq(purchaseOrderLines.id, poLine.id));
+        await recomputePoStatus(tx, po);
       }
 
       await writeAudit(tx, {
@@ -167,6 +178,111 @@ export async function createGoodsReceipt(formData: FormData): Promise<ActionResu
         entityId: lot.id,
         after: { ...data, lotNo },
       });
+    });
+
+    revalidatePath("/inventory");
+    revalidatePath("/procurement");
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// ---------- Receive a whole PO in one go ----------
+
+const receivePoSchema = z.object({
+  poId: z.coerce.number().int().positive("Purchase order is required"),
+  warehouseId: z.coerce.number().min(1, "Warehouse is required"),
+  zoneId: z.coerce.number().min(1).optional(),
+  receivedDate: z.string().min(1, "Date is required"),
+  vehicleNo: z.string().trim().optional(),
+  remarks: z.string().trim().optional(),
+});
+
+// One delivery against one PO: every line given a quantity (form fields
+// `qty_<lineId>`) becomes its own lot, exactly as if received one by one
+// through createGoodsReceipt, but all-or-nothing in one transaction and with
+// the same per-line 10% over-receipt limit. Lines left blank or 0 are skipped.
+export async function receivePurchaseOrder(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    const raw = Object.fromEntries(formData);
+    if (raw.zoneId === "") delete raw.zoneId;
+    const data = receivePoSchema.parse(raw);
+
+    const lineQtys = [...formData.entries()]
+      .filter(([k, v]) => k.startsWith("qty_") && String(v).trim() !== "")
+      .map(([k, v]) => ({ lineId: Number(k.slice(4)), qty: z.coerce.number().min(0, "Quantities can't be negative").parse(v) }))
+      .filter((l) => l.qty > 0);
+    if (lineQtys.length === 0) return { ok: false, error: "Enter a quantity for at least one line" };
+
+    const po = (await db.select().from(purchaseOrders).where(eq(purchaseOrders.id, data.poId)))[0];
+    if (!po) return { ok: false, error: "Purchase order not found" };
+    if (po.status !== "approved" && po.status !== "partially_received") {
+      return { ok: false, error: `Purchase order ${po.poNo} is not open for receiving (status: ${po.status.replace("_", " ")})` };
+    }
+    const vendor = (await db.select().from(vendors).where(eq(vendors.id, po.vendorId)))[0];
+    if (!vendor) return { ok: false, error: "Vendor not found" };
+
+    const poLines = await db.select().from(purchaseOrderLines).where(eq(purchaseOrderLines.poId, po.id));
+    const planned: { line: POLine; item: typeof items.$inferSelect; qty: number }[] = [];
+    for (const { lineId, qty } of lineQtys) {
+      const line = poLines.find((l) => l.id === lineId);
+      if (!line) return { ok: false, error: `Line ${lineId} is not on ${po.poNo}` };
+      const item = (await db.select().from(items).where(eq(items.id, line.itemId)))[0];
+      const overError = overReceiptError(po, line, qty, item.uom, item.name);
+      if (overError) return { ok: false, error: overError };
+      planned.push({ line, item, qty });
+    }
+
+    await atomic(async (tx) => {
+      for (const { line, item, qty } of planned) {
+        const lotNo = await nextDocNumber(tx, "LOT");
+        const lot = (
+          await tx
+            .insert(lots)
+            .values({
+              lotNo,
+              itemId: item.id,
+              supplierName: vendor.name,
+              vendorId: vendor.id,
+              poId: po.id,
+              poLineId: line.id,
+              receivedQty: qty,
+              uom: item.uom,
+              receivedDate: data.receivedDate,
+              vehicleNo: data.vehicleNo,
+              remarks: data.remarks,
+              rate: line.rate,
+              createdBy: user.id,
+            })
+            .returning()
+        )[0];
+        await postTransaction(tx, {
+          type: "goods_receipt",
+          itemId: item.id,
+          warehouseId: data.warehouseId,
+          zoneId: data.zoneId,
+          lotId: lot.id,
+          qty,
+          uom: item.uom,
+          refType: "lot",
+          refId: lot.id,
+          userId: user.id,
+        });
+        await tx
+          .update(purchaseOrderLines)
+          .set({ receivedQty: line.receivedQty + qty })
+          .where(eq(purchaseOrderLines.id, line.id));
+        await writeAudit(tx, {
+          actorId: user.id,
+          action: "inventory.goods_receipt",
+          entity: "lots",
+          entityId: lot.id,
+          after: { ...data, poLineId: line.id, itemId: item.id, qty, lotNo },
+        });
+      }
+      await recomputePoStatus(tx, po);
     });
 
     revalidatePath("/inventory");

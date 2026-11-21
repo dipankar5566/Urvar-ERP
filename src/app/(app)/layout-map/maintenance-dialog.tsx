@@ -17,14 +17,16 @@ export function MaintenanceDialog({
   bedId,
   items,
   defaultItemId,
+  defaultTask = "watering",
   trigger,
 }: {
   bedId: number;
   items: Item[];
   defaultItemId: number | null;
+  defaultTask?: MaintenanceTaskType;
   trigger: React.ReactNode;
 }) {
-  const [taskType, setTaskType] = useState<MaintenanceTaskType>("watering");
+  const [taskType, setTaskType] = useState<MaintenanceTaskType>(defaultTask);
   const [itemId, setItemId] = useState<number | null>(defaultItemId);
   const selectedItem = items.find((i) => i.id === itemId);
 

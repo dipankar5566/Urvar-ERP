@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Truck,
   Inbox,
+  ListChecks,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,7 @@ import type { SessionUser } from "@/lib/session";
 
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/tasks", label: "My Tasks", icon: ListChecks },
   { href: "/production", label: "Production", icon: Factory },
   { href: "/production-requests", label: "Production Requests", icon: Inbox },
   { href: "/layout-map", label: "Site Layout", icon: Map },

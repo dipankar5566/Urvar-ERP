@@ -88,6 +88,7 @@ export async function assignBeds(orderId: number, bedIds: number[]): Promise<Act
     });
 
     revalidatePath("/layout-map");
+    revalidatePath("/tasks");
     revalidatePath("/production");
     revalidatePath(`/production/${orderId}`);
     return { ok: true };
@@ -181,6 +182,7 @@ export async function logBedMaintenance(formData: FormData): Promise<ActionResul
     });
 
     revalidatePath("/layout-map");
+    revalidatePath("/tasks");
     revalidatePath("/production");
     revalidatePath("/dashboard");
     revalidatePath("/inventory");
@@ -400,6 +402,7 @@ export async function saveLayoutEdits(payload: SaveLayoutPayload): Promise<Actio
     });
 
     revalidatePath("/layout-map");
+    revalidatePath("/tasks");
     revalidatePath("/production");
     revalidatePath("/dashboard");
     return { ok: true };

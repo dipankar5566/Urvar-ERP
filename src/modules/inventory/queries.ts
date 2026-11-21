@@ -1,4 +1,4 @@
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import {
   inventoryTransactions,
@@ -32,7 +32,33 @@ export async function getStockOverview() {
     .having(sql`abs(sum(${stockBalances.qty})) > 1e-9`);
 }
 
-export async function getRecentTransactions(limit = 200) {
+export type LedgerFilters = {
+  itemId?: number;
+  type?: string;
+  from?: string; // YYYY-MM-DD, inclusive
+  to?: string; // YYYY-MM-DD, inclusive
+};
+
+function ledgerWhere(f: LedgerFilters): SQL | undefined {
+  return and(
+    f.itemId ? eq(inventoryTransactions.itemId, f.itemId) : undefined,
+    f.type ? sql`${inventoryTransactions.type} = ${f.type}` : undefined,
+    f.from ? sql`${inventoryTransactions.createdAt} >= ${f.from}::date` : undefined,
+    f.to ? sql`${inventoryTransactions.createdAt} < ${f.to}::date + 1` : undefined
+  );
+}
+
+// Matching ledger rows in total — the ledger shows "N of M" and a Show more.
+export async function countTransactions(filters: LedgerFilters = {}) {
+  return (
+    await db
+      .select({ n: sql<number>`count(*)`.mapWith(Number) })
+      .from(inventoryTransactions)
+      .where(ledgerWhere(filters))
+  )[0].n;
+}
+
+export async function getRecentTransactions(limit = 200, filters: LedgerFilters = {}) {
   return db
     .select({
       id: inventoryTransactions.id,
@@ -53,6 +79,7 @@ export async function getRecentTransactions(limit = 200) {
     .leftJoin(lots, eq(inventoryTransactions.lotId, lots.id))
     .leftJoin(batches, eq(inventoryTransactions.batchId, batches.id))
     .innerJoin(users, eq(inventoryTransactions.createdBy, users.id))
+    .where(ledgerWhere(filters))
     .orderBy(desc(inventoryTransactions.id))
     .limit(limit);
 }
