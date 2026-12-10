@@ -1,4 +1,5 @@
-import { pgTable, text, serial, integer, doublePrecision, boolean, timestamp, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, integer, doublePrecision, boolean, timestamp, jsonb, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 // ---------- Masters ----------
 
@@ -619,4 +620,121 @@ export const erpOutboxEvents = pgTable("erp_outbox_events", {
   }).notNull(),
   payload: text("payload").notNull(), // JSON
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+});
+
+// ---------- HR (unification roadmap Phase 1 — ported from D:\urvar-hr) ----------
+
+// Id is EMP001-style, generated from the `employee_id_seq` sequence (migration
+// 0003) rather than the app — Postgres sequences are race-safe under
+// concurrency without the row-lock machinery nextDocNumber() lacks. Kept as
+// the same format HR already issued, so existing payslips/contracts still
+// reference a real id after migration. aadhaarEnc/panEnc/bankAccountEnc/
+// bankIfscEnc are AES-256-GCM ciphertext (src/lib/crypto.ts) — new PII
+// entering this database for the first time, encrypted at rest. Only
+// hr/queries.ts decrypts them, gated by the admin-only "hr" capability.
+export const employees = pgTable("employees", {
+  id: text("id")
+    .primaryKey()
+    .default(sql`'EMP' || lpad(nextval('employee_id_seq')::text, 3, '0')`),
+  userId: integer("user_id").references(() => users.id),
+  name: text("name").notNull(),
+  role: text("role").notNull().default(""),
+  weeklyOff: text("weekly_off"), // weekday name, e.g. "Sunday", or null
+  basicSalary: doublePrecision("basic_salary").notNull().default(0),
+  phone: text("phone").notNull().default(""),
+  joinDate: text("join_date").notNull(), // date-only ISO (localDateISO)
+  address: text("address").notNull().default(""),
+  aadhaarEnc: text("aadhaar_enc"),
+  panEnc: text("pan_enc"),
+  bankAccountEnc: text("bank_account_enc"),
+  bankIfscEnc: text("bank_ifsc_enc"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+});
+
+// effectiveStatus (queries.ts) is computed on read from this plus leaves and
+// holidays — never stored, per the "derived on read" rule. A stored row here
+// means someone actively marked that day; an unmarked day falls through to
+// the leave/holiday/weekly-off/unmarked precedence at read time.
+export const attendance = pgTable(
+  "attendance",
+  {
+    id: serial("id").primaryKey(),
+    employeeId: text("employee_id").notNull().references(() => employees.id),
+    date: text("date").notNull(), // date-only ISO
+    status: text("status", { enum: ["present", "half_day", "absent", "on_leave"] }).notNull(),
+    shift: text("shift", { enum: ["morning", "afternoon", "full"] }),
+    leaveType: text("leave_type"),
+    notes: text("notes").notNull().default(""),
+    markedAt: timestamp("marked_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+    markedBy: integer("marked_by").notNull().references(() => users.id),
+  },
+  (t) => [uniqueIndex("attendance_employee_date").on(t.employeeId, t.date)]
+);
+
+// status gates pay: only "approved" leaves deduct pay (bug fix — HR's
+// original app stored a status but never read it, so a pending leave still
+// cut pay there).
+export const leaves = pgTable("leaves", {
+  id: serial("id").primaryKey(),
+  employeeId: text("employee_id").notNull().references(() => employees.id),
+  startDate: text("start_date").notNull(),
+  endDate: text("end_date").notNull(),
+  leaveType: text("leave_type").notNull(),
+  days: doublePrecision("days").notNull(), // raw, user-editable, not computed
+  notes: text("notes").notNull().default(""),
+  status: text("status", { enum: ["pending", "approved", "rejected"] }).notNull().default("approved"),
+  createdBy: integer("created_by").notNull().references(() => users.id),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+});
+
+export const holidays = pgTable("holidays", {
+  id: serial("id").primaryKey(),
+  date: text("date").notNull(),
+  name: text("name").notNull(),
+});
+
+// Renamed from HR's "payments" to avoid colliding with the accounting
+// phase's future receipts/payments tables. A frozen snapshot of one
+// employee's one month's salary — editing basicSalary later never
+// retroactively changes an already-recorded payment.
+export const salaryPayments = pgTable(
+  "salary_payments",
+  {
+    id: serial("id").primaryKey(),
+    employeeId: text("employee_id").notNull().references(() => employees.id),
+    workMonth: text("work_month").notNull(), // ISO "YYYY-MM"
+    paidDate: text("paid_date").notNull(),
+    basicSalary: doublePrecision("basic_salary").notNull().default(0),
+    leaveDays: doublePrecision("leave_days").notNull().default(0),
+    deductions: doublePrecision("deductions").notNull().default(0),
+    phoneRecharge: doublePrecision("phone_recharge").notNull().default(0),
+    grossSalary: doublePrecision("gross_salary").notNull().default(0),
+    netSalary: doublePrecision("net_salary").notNull().default(0), // floored at 0 (bug fix)
+    amountPaid: doublePrecision("amount_paid").notNull().default(0),
+    balance: doublePrecision("balance").notNull().default(0),
+    dueDate: text("due_date"),
+    paymentType: text("payment_type", { enum: ["full", "partial"] }).notNull(),
+    notes: text("notes").notNull().default(""),
+    createdBy: integer("created_by").notNull().references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("salary_payments_employee_month").on(t.employeeId, t.workMonth)]
+);
+
+// Singleton row (id is always `true`); see migration 0003 for the CHECK(id)
+// constraint. paydayOfNextMonth is deliberately not a column — HR's original
+// app stored it but computeSalary() always hardcoded day 7, so carrying the
+// dead setting forward would be misleading.
+export const hrSettings = pgTable("hr_settings", {
+  id: boolean("id").primaryKey().default(true),
+  companyName: text("company_name").notNull().default("Urvar Natural Pvt Ltd"),
+  companyAddress: text("company_address").notNull().default(""),
+  signatoryName: text("signatory_name").notNull().default(""),
+  signatoryTitle: text("signatory_title").notNull().default(""),
+  perDayDenominator: integer("per_day_denominator").notNull().default(26),
+  shifts: jsonb("shifts")
+    .notNull()
+    .default(
+      sql`'{"morning":{"start":"08:30","end":"12:00","hours":3.5},"afternoon":{"start":"14:30","end":"17:00","hours":2.5},"full":{"start":"08:30","end":"17:00","hours":6}}'::jsonb`
+    ),
 });

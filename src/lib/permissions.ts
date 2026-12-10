@@ -26,10 +26,13 @@ export type Capability =
   | "receiving" // goods receipt, receive whole PO
   | "transfer" // warehouse transfers
   | "purchasing" // create / edit draft purchase orders
-  | "dispatch"; // dispatch released batches
+  | "dispatch" // dispatch released batches
+  | "hr"; // employees, attendance, leave, payroll (unification roadmap Phase 1) — admin-only:
+  // HR data includes salary and encrypted PII (Aadhaar/PAN/bank account), never shown to a
+  // role that couldn't see it before this module existed.
 
 const GRANTS: Record<Role, readonly Capability[]> = {
-  admin: ["production", "beds", "quality", "receiving", "transfer", "purchasing", "dispatch"],
+  admin: ["production", "beds", "quality", "receiving", "transfer", "purchasing", "dispatch", "hr"],
   supervisor: ["production", "beds"],
   qc: ["quality"],
   store: ["receiving", "transfer", "purchasing", "dispatch"],
