@@ -143,7 +143,7 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
     <div className="flex min-h-screen">
       {/* Desktop sidebar — a visibly distinct, slightly deeper shade than the
           content area (bg-sidebar, not bg-card) is the defining Notion trait. */}
-      <aside className="hidden w-60 shrink-0 border-r border-sidebar-border bg-sidebar md:block">
+      <aside className="hidden w-60 shrink-0 border-r border-sidebar-border bg-sidebar md:block print:hidden">
         {sidebar}
       </aside>
 
@@ -158,7 +158,7 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center gap-3 border-b px-4 md:hidden">
+        <header className="flex h-14 items-center gap-3 border-b px-4 md:hidden print:hidden">
           <Button variant="ghost" size="icon" onClick={() => setMobileOpen(true)} aria-label="Menu">
             <Menu className="h-5 w-5" />
           </Button>

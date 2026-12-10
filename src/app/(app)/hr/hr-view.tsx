@@ -1,12 +1,13 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2 } from "lucide-react";
+import { Plus, Pencil, Trash2, FileText, Download } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -114,6 +115,14 @@ export function HrView(props: {
                   <TableCell>{e.joinDate}</TableCell>
                   <TableCell>{e.phone}</TableCell>
                   <TableCell className="flex justify-end gap-1">
+                    <Link
+                      href={`/hr/${e.id}/contract`}
+                      target="_blank"
+                      aria-label={`Contract for ${e.name}`}
+                      className={buttonVariants({ variant: "ghost", size: "icon" })}
+                    >
+                      <FileText className="h-4 w-4" />
+                    </Link>
                     <EmployeeDialog
                       employee={e}
                       users={users}
@@ -243,7 +252,15 @@ export function HrView(props: {
                     <TableCell>{fmtMoney(p.balance)}</TableCell>
                     <TableCell><Badge variant={b.variant}>{b.label}</Badge></TableCell>
                     <TableCell>{p.dueDate ?? "—"}</TableCell>
-                    <TableCell className="flex justify-end">
+                    <TableCell className="flex justify-end gap-1">
+                      <Link
+                        href={`/hr/payments/${p.id}/payslip`}
+                        target="_blank"
+                        aria-label={`Payslip for ${p.employeeName} (${p.workMonth})`}
+                        className={buttonVariants({ variant: "ghost", size: "icon" })}
+                      >
+                        <FileText className="h-4 w-4" />
+                      </Link>
                       <DeleteButton action={() => deleteSalaryPayment(p.id)} label={`Delete payment for ${p.employeeName}`} />
                     </TableCell>
                   </TableRow>
@@ -255,10 +272,13 @@ export function HrView(props: {
 
         {/* ---------- Reports ---------- */}
         <TabsContent value="reports" className="mt-4 space-y-3">
-          <p className="text-sm text-muted-foreground">
-            Attendance for {monthISO}. Excel export is not yet ported from the standalone HR app —
-            tracked as a follow-up within this phase.
-          </p>
+          <div className="flex items-center justify-between">
+            <p className="text-sm text-muted-foreground">Attendance for {monthISO}.</p>
+            <a href={`/api/hr/export?month=${monthISO}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+              <Download className="mr-1 h-4 w-4" />
+              Export .xlsx
+            </a>
+          </div>
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>

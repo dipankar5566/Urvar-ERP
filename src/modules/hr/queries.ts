@@ -95,6 +95,34 @@ export async function getSalaryPayments(employeeId?: string) {
     .orderBy(desc(salaryPayments.workMonth));
 }
 
+export async function getSalaryPaymentDetail(paymentId: number) {
+  return (
+    await db
+      .select({
+        id: salaryPayments.id,
+        employeeId: salaryPayments.employeeId,
+        employeeName: employees.name,
+        employeeRole: employees.role,
+        workMonth: salaryPayments.workMonth,
+        paidDate: salaryPayments.paidDate,
+        basicSalary: salaryPayments.basicSalary,
+        leaveDays: salaryPayments.leaveDays,
+        deductions: salaryPayments.deductions,
+        phoneRecharge: salaryPayments.phoneRecharge,
+        grossSalary: salaryPayments.grossSalary,
+        netSalary: salaryPayments.netSalary,
+        amountPaid: salaryPayments.amountPaid,
+        balance: salaryPayments.balance,
+        dueDate: salaryPayments.dueDate,
+        paymentType: salaryPayments.paymentType,
+        notes: salaryPayments.notes,
+      })
+      .from(salaryPayments)
+      .innerJoin(employees, eq(salaryPayments.employeeId, employees.id))
+      .where(eq(salaryPayments.id, paymentId))
+  )[0];
+}
+
 export async function getActiveUsers() {
   return db.select({ id: users.id, name: users.name }).from(users).where(eq(users.active, true)).orderBy(asc(users.name));
 }
