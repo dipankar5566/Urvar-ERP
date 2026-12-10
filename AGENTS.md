@@ -7,9 +7,41 @@ This version has breaking changes — APIs, conventions, and file structure may 
 # Urvar ERP
 
 Custom manufacturing ERP for Urvar Natural Pvt. Ltd. (organic fertilizer / vermicompost).
-**Scope is final**: Production, Quality Control, Inventory, Procurement. CRM, Sales, Finance,
-and HR are permanently out — separate applications already cover them. Don't propose building
-any of the four.
+Original scope was Production, Quality Control, Inventory, Procurement, with CRM, Sales,
+Finance, and HR permanently out. **That scope decision is reversed.** Urvar ERP, the separate
+CRM (`D:\urvar-crm`) and the separate HR/attendance app (`D:\urvar-hr`) are being merged into
+this one codebase and this one database, in small verified releases. Full context, the
+decisions made, and every phase's detail are in
+`C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.md` — read it before starting any
+unification-roadmap work. Until a given phase lands, the rules below still describe what this
+app actually does today.
+
+### Standing rules once the merge is under way
+
+- **CRM's tables move into this database under a `crm` Postgres schema** (roadmap Phase 2)
+  before CRM's screens are rebuilt here module by module. Code reading/writing them uses
+  Drizzle `pgSchema("crm")`, the quoted PascalCase table names and camelCase columns Prisma
+  already created — not this file's snake_case convention below — until the final rename
+  (roadmap Phase 6). Prisma generates `cuid()` ids and `@updatedAt` timestamps in the app, not
+  the database, so ERP inserts into `crm` tables must supply `crypto.randomUUID()` and set
+  `updatedAt` explicitly.
+- **CRM's `DocumentSeries` counter** (`src/lib/accounting/numbering.ts` in `D:\urvar-crm`:
+  row-locked `UPDATE … RETURNING`, gapless per financial year) **replaces this file's
+  `nextDocNumber()`/`DOC_NUMBER_TARGETS` the first time ERP issues a CRM-originated document**
+  (roadmap Phase 3a) — `nextDocNumber()` is `COUNT(*)+1` with no lock, so two concurrent saves
+  can collide and a deleted row makes the next number collide too. Move `nextDocNumber()` itself
+  onto the fixed engine at the same time; keep every existing format unchanged (`PO-YYMM-###`,
+  `PUR-`, `LD-YYYY-`, `INV/2026-27/0001`, …).
+- **A scheduler (`node-cron`) is allowed, but only for jobs that send something** — email/
+  WhatsApp reminders, the AI dialer (ported from CRM's `instrumentation.ts`). The existing
+  "derived on read, never a cron job" rule below still governs anything shown on screen
+  (due/overdue/stale) — a scheduler never becomes the source of a status a page displays.
+- **API routes stay reserved for outside callers and file downloads** — Plivo webhooks
+  (signature-checked), the public quotation-accept token link, and downloads (recordings,
+  documents, PDFs, XLSX/CSV exports). CRM's import "parse" routes become Server Actions on the
+  way in; this is the one addition to "mutations are Server Actions, not API routes" below.
+- **CRM's 33-file vitest accounting suite is ported with the code it tests** (roadmap Phase 4) —
+  the one exception to "no test suite" in Test Expectations below, scoped to accounting only.
 
 ## Architecture rules
 
@@ -165,8 +197,10 @@ any of the four.
   the `DATABASE_URL` database, then restart the dev server. Keep writing migration files as the
   upgrade record regardless. Also: don't mix ALTERs with DML that reads the new columns in one
   file — split DDL (see 0010) and backfill (0011) so each file prepares cleanly on its own.
-  Note there is no `psql`/`pg_dump` on this machine — run SQL through a small Node script using
-  the `pg` client (with `dotenv` for `DATABASE_URL`), and take backups the same way.
+  `psql`/`pg_dump` ARE on this machine (`C:\Program Files\PostgreSQL\18\bin`, on PATH) — use
+  `pg_dump -Fc` for whole-database backups (see `scripts/backup-all-db.ps1`). A small Node script
+  with the `pg` client (with `dotenv` for `DATABASE_URL`) is still the right tool for applying a
+  migration file or a one-off data backfill, just not for whole-DB backups.
 - **Status colors are semantic theme tokens**, defined once in `globals.css`: `--success`
   (healthy/composting), `--warning` (needs attention), `--info` (structures/informational),
   plus the categorical `--chart-1..5` ramp for chart series. Use `text-success`,
@@ -212,10 +246,20 @@ any of the four.
   The process is normally started by hand as Administrator, so a non-elevated session cannot
   kill or restart it — that step needs the user.
 - **`DATABASE_URL` is the production database.** The local Postgres `urvar_erp_dev` (despite the
-  name) is what the live site serves. There is no separate dev database: any wipe, seed or migration run from
-  this repo hits real business data immediately. `urvar_crm` also reads it live over
-  `postgres_fdw`. Snapshot before destructive work — there is no `pg_dump` here, so dump every
-  table to JSON with the `pg` client (see `backups/`, which is git-ignored).
+  name) is what the live site serves. There is no separate dev database: any wipe, seed or
+  migration run from this repo hits real business data immediately. (`urvar_crm` does **not**
+  read it live — a `postgres_fdw` link was drafted in `phase2-crm-fdw.sql`/`phase2-erp-views.sql`
+  but never installed, confirmed by checking the live database directly for the `crm_reader` role
+  and an `erp` schema — neither exists. Both files also pointed at a database name that doesn't
+  exist, `urvar_erp`, and held a hardcoded password; they were deleted rather than fixed, because
+  the unification roadmap above moves CRM's data into this database instead of linking two.)
+  Snapshot before destructive work: **`pg_dump`/`psql`/`pg_restore` are on this machine**
+  (`C:\Program Files\PostgreSQL\18\bin`, also on PATH — confirmed by running them; an earlier
+  version of this file wrongly said they weren't). `scripts/backup-all-db.ps1` (repo root)
+  dumps `urvar_erp_dev`, `urvar_crm` and `urvar_hr` nightly via a Windows Scheduled Task
+  (`UrvarAllDbBackup`, registered by `scripts/register-backup-task.ps1`) to `D:\Backups\<dbname>\`,
+  14-day retention — use its latest dump for a one-off snapshot too, or run `pg_dump -Fc` by hand.
+  `backups/` (git-ignored) holds older ad-hoc JSON dumps from before this existed.
 - **Never run `next build` into the live `.next`.** A build that fails at prerender has already
   overwritten `static/chunks` with new hashed filenames, so the running server keeps serving
   HTML referencing files that no longer exist — every chunk 404/500s, pages render as blank

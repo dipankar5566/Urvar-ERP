@@ -49,11 +49,14 @@ For a quick authenticated curl (bypasses the login form):
 
 ```bash
 COOKIE=$(node -e "
+require('dotenv').config();
 const {createHmac} = require('crypto');
 const enc = Buffer.from(JSON.stringify({uid:1,exp:Date.now()+86400000})).toString('base64url');
-console.log(enc + '.' + createHmac('sha256','urvar-dev-secret-change-in-production').update(enc).digest('hex'));")
+console.log(enc + '.' + createHmac('sha256', process.env.SESSION_SECRET).update(enc).digest('hex'));")
 curl -H "Cookie: urvar_session=$COOKIE" http://localhost:PORT/dashboard
 ```
+
+(`SESSION_SECRET` has no hardcoded fallback as of the unification roadmap's Phase 0 — `src/lib/session.ts` throws if it's unset, so this snippet must read the real value from `.env` rather than guessing it.)
 
 ## Gotchas
 
@@ -283,6 +286,16 @@ with `DATABASE_URL` pointed at it, then copy every table's rows with the `pg` cl
 `next dev -p <free port>` with that `DATABASE_URL` **and `NEXT_DIST_DIR=.next-verify`** (never the
 live `.next`). Add a throwaway admin user in the clone (scrypt `salt:hash`, see
 `src/lib/password.ts`). `cancel-reversal-verify.mjs` is the reference. Drop the clone afterwards.
+
+**Faster alternative: `pg_dump`/`pg_restore` are on this machine** (`C:\Program Files\PostgreSQL\18\bin`,
+also on PATH) — AGENTS.md's older claim that they weren't is wrong, confirmed by running them.
+For a full-table clone this is simpler than the push+copy recipe above: `pg_dump -Fc -h localhost
+-p 5432 -U <user> -f dump.dump urvar_erp_dev`, then `createdb urvar_erp_verify` (as the same
+user) and `pg_restore -h localhost -p 5432 -U <user> -d urvar_erp_verify dump.dump` — this
+carries over data, sequences and schema in one step, no manual `setval`/replica-role dance
+needed. `scripts/backup-all-db.ps1` (repo root) already does the dump side nightly for all three
+databases (`urvar_erp_dev`, `urvar_crm`, `urvar_hr`) into `D:\Backups\<dbname>\`; reusing its
+latest `.dump` file is the quickest way to get a fresh clone without re-dumping by hand.
 
 - `next dev`/`next build` with a custom `NEXT_DIST_DIR` rewrites `tsconfig.json` (reformats `lib`,
   adds `<distDir>/types/**` includes) — `git checkout -- tsconfig.json` after.

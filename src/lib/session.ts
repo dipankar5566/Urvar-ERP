@@ -6,7 +6,10 @@ import { eq } from "drizzle-orm";
 import { can, type Capability, type Role } from "@/lib/permissions";
 
 const SESSION_COOKIE = "urvar_session";
-const SECRET = process.env.SESSION_SECRET ?? "urvar-dev-secret-change-in-production";
+if (!process.env.SESSION_SECRET) {
+  throw new Error("SESSION_SECRET must be set — no hardcoded fallback is used");
+}
+const SECRET = process.env.SESSION_SECRET;
 const MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
 
 export type SessionUser = {
