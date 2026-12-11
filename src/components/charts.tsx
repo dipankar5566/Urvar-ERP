@@ -7,13 +7,15 @@
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { fmtQty } from "@/lib/format";
+import { fmtMoney, fmtQty } from "@/lib/format";
 
 export type DatePoint = { date: string; value: number };
 
@@ -100,4 +102,44 @@ export function fillDays(
     }
   }
   return out;
+}
+
+export type CategoryPoint = { name: string; value: number };
+
+/** One categorical series (a count per status, a revenue total per state) —
+ * same single-entity-per-chart rule as DateAreaChart above, just with a
+ * category label on the x-axis instead of a date. */
+export function CategoryBarChart({
+  data,
+  format = "count",
+  color = "var(--chart-1)",
+  height = 220,
+}: {
+  data: CategoryPoint[];
+  format?: "count" | "currency";
+  color?: string;
+  height?: number;
+}) {
+  const fmt = format === "currency" ? fmtMoney : fmtQty;
+  return (
+    <ResponsiveContainer width="100%" height={height}>
+      <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+        <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+        <XAxis dataKey="name" tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={{ stroke: "var(--border)" }} interval={0} angle={-20} textAnchor="end" height={50} />
+        <YAxis tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => fmt(v)} />
+        <Tooltip
+          cursor={{ fill: "var(--muted)", opacity: 0.4 }}
+          content={({ active, payload, label }) =>
+            active && payload?.length ? (
+              <div className="rounded-md border bg-popover px-3 py-1.5 text-xs text-popover-foreground shadow-md">
+                <div className="text-muted-foreground">{label}</div>
+                <div className="font-medium">{fmt(payload[0].value as number)}</div>
+              </div>
+            ) : null
+          }
+        />
+        <Bar dataKey="value" fill={color} radius={[3, 3, 0, 0]} maxBarSize={48} />
+      </BarChart>
+    </ResponsiveContainer>
+  );
 }
