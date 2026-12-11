@@ -400,3 +400,158 @@ export const crmFiles = crmSchema.table("File", {
   uploadedById: text("uploadedById").notNull(),
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
 });
+
+// ============================================================
+// ACCOUNTING — ledger core (unification roadmap Phase 4a)
+//
+// CRM's accounting module is live, real production data — confirmed
+// directly against the database before writing any of this (2026-12-12):
+// 1 Company row, 84 LedgerAccount rows (the real chart of accounts), 12
+// FinancialPeriod rows, 20 posted JournalEntry rows (72 lines), 38
+// AccountMapping rows, 2 TaxRate rows. Nothing here is seeded by ERP code —
+// the chart of accounts, its mappings, and the open financial periods
+// already exist. ERP becomes a second reader/writer of this same ledger,
+// not its owner.
+// ============================================================
+
+export const crmLedgerAccountType = crmSchema.enum("LedgerAccountType", ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"]);
+export const crmNormalBalance = crmSchema.enum("NormalBalance", ["DEBIT", "CREDIT"]);
+export const crmFinancialPeriodStatus = crmSchema.enum("FinancialPeriodStatus", ["OPEN", "CLOSED", "LOCKED"]);
+export const crmJournalEntryStatus = crmSchema.enum("JournalEntryStatus", ["DRAFT", "POSTED", "REVERSED"]);
+// Every value the live enum actually has, not just the ones Phase 4a posts
+// (MANUAL/OPENING_BALANCE/REVERSAL so far) — later phases' sourceType
+// values must not need a migration to this type.
+export const crmJournalSourceType = crmSchema.enum("JournalSourceType", [
+  "MANUAL", "SALES_INVOICE", "RECEIPT", "CREDIT_NOTE", "DEBIT_NOTE", "SUPPLIER_BILL", "SUPPLIER_PAYMENT",
+  "EXPENSE", "STOCK_MOVEMENT", "OPENING_BALANCE", "REVERSAL", "CASH_BANK_TRANSFER", "LOAN", "LOAN_REPAYMENT",
+  "FIXED_ASSET", "DEPRECIATION", "ASSET_DISPOSAL", "CHEQUE_TRANSFER", "LOAN_TRANSACTION", "OTHER_INCOME",
+]);
+export const crmPartyType = crmSchema.enum("PartyType", ["CUSTOMER", "SUPPLIER"]);
+export const crmTaxTreatment = crmSchema.enum("TaxTreatment", ["TAXABLE", "NIL_RATED", "EXEMPT", "ZERO_RATED", "NON_GST"]);
+
+// Single-entity by design — ERP's own requireCompany() (lib/accounting/company.ts)
+// returns the one active row and throws rather than returning null.
+export const crmCompany = crmSchema.table("Company", {
+  id: text("id").primaryKey(),
+  legalName: text("legalName").notNull(),
+  tradeName: text("tradeName"),
+  gstin: text("gstin"),
+  pan: text("pan"),
+  addressLine1: text("addressLine1"),
+  addressLine2: text("addressLine2"),
+  city: text("city"),
+  state: text("state").notNull(),
+  stateCode: text("stateCode"),
+  pincode: text("pincode"),
+  phone: text("phone"),
+  email: text("email"),
+  bankName: text("bankName"),
+  bankAccountNo: text("bankAccountNo"),
+  bankIfsc: text("bankIfsc"),
+  bankBranch: text("bankBranch"),
+  fyStartMonth: integer("fyStartMonth").notNull(),
+  isActive: boolean("isActive").notNull(),
+  tdsCaptureEnabled: boolean("tdsCaptureEnabled").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// A node in the chart of accounts. Only leaf accounts (isPostable) may carry
+// postings — a parent exists to group/subtotal its children.
+export const crmLedgerAccounts = crmSchema.table("LedgerAccount", {
+  id: text("id").primaryKey(),
+  code: text("code").notNull(),
+  name: text("name").notNull(),
+  type: crmLedgerAccountType("type").notNull(),
+  normalBalance: crmNormalBalance("normalBalance").notNull(),
+  parentId: text("parentId"),
+  isPostable: boolean("isPostable").notNull(),
+  isSystem: boolean("isSystem").notNull(),
+  isActive: boolean("isActive").notNull(),
+  description: text("description"),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// One month of one financial year (1 April - 31 March). A closed period
+// refuses new postings (enforced in posting.ts); a locked one can never be
+// reopened.
+export const crmFinancialPeriods = crmSchema.table("FinancialPeriod", {
+  id: text("id").primaryKey(),
+  companyId: text("companyId").notNull(),
+  financialYear: integer("financialYear").notNull(),
+  periodNumber: integer("periodNumber").notNull(),
+  label: text("label").notNull(),
+  startDate: timestamp("startDate", { mode: "string" }).notNull(),
+  endDate: timestamp("endDate", { mode: "string" }).notNull(),
+  status: crmFinancialPeriodStatus("status").notNull(),
+  closedAt: timestamp("closedAt", { mode: "string" }),
+  closedById: text("closedById"),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// A balanced set of debits and credits. Immutable once POSTED — a mistake is
+// corrected by a linked reversing entry (reverseJournalEntry), never by
+// editing these rows. See lib/accounting/posting.ts, the only module
+// permitted to write this table and crmJournalLines.
+export const crmJournalEntries = crmSchema.table("JournalEntry", {
+  id: text("id").primaryKey(),
+  entryNumber: text("entryNumber").notNull(),
+  entryDate: timestamp("entryDate", { mode: "string" }).notNull(),
+  periodId: text("periodId").notNull(),
+  narration: text("narration").notNull(),
+  status: crmJournalEntryStatus("status").notNull(),
+  sourceType: crmJournalSourceType("sourceType").notNull(),
+  sourceId: text("sourceId"),
+  idempotencyKey: text("idempotencyKey").notNull(),
+  reversesEntryId: text("reversesEntryId"),
+  postedById: text("postedById").notNull(),
+  postedAt: timestamp("postedAt", { mode: "string" }).notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+// One side of one entry. Exactly one of debit/credit is non-zero, and both
+// are non-negative — enforced in posting.ts, never by a DB constraint, same
+// as everywhere else in this codebase that enforces invariants in code.
+export const crmJournalLines = crmSchema.table("JournalLine", {
+  id: text("id").primaryKey(),
+  entryId: text("entryId").notNull(),
+  lineNumber: integer("lineNumber").notNull(),
+  accountId: text("accountId").notNull(),
+  debit: numeric("debit", { precision: 16, scale: 2 }).notNull(),
+  credit: numeric("credit", { precision: 16, scale: 2 }).notNull(),
+  narration: text("narration"),
+  partyType: crmPartyType("partyType"),
+  partyId: text("partyId"),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+// Named links from a posting role (AccountKey, lib/accounting/account-map.ts)
+// to a real account, so no account id/code is ever hardcoded at a call site.
+export const crmAccountMappings = crmSchema.table("AccountMapping", {
+  id: text("id").primaryKey(),
+  key: text("key").notNull(),
+  accountId: text("accountId").notNull(),
+  description: text("description"),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// GST rate master, keyed by HSN. isVerified defaults false — the tax engine
+// (lib/accounting/tax.ts, Phase 4b) refuses to price a line from an
+// unverified row, so a rate is never silently invented.
+export const crmTaxRates = crmSchema.table("TaxRate", {
+  id: text("id").primaryKey(),
+  hsnCode: text("hsnCode").notNull(),
+  description: text("description"),
+  treatment: crmTaxTreatment("treatment").notNull(),
+  ratePercent: numeric("ratePercent", { precision: 5, scale: 2 }).notNull(),
+  cessPercent: numeric("cessPercent", { precision: 5, scale: 2 }).notNull(),
+  effectiveFrom: timestamp("effectiveFrom", { mode: "string" }).notNull(),
+  effectiveTo: timestamp("effectiveTo", { mode: "string" }),
+  isVerified: boolean("isVerified").notNull(),
+  verifiedNote: text("verifiedNote"),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});

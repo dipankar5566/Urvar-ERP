@@ -30,12 +30,15 @@ export type Capability =
   | "hr" // employees, attendance, leave, payroll (unification roadmap Phase 1) — admin-only:
   // HR data includes salary and encrypted PII (Aadhaar/PAN/bank account), never shown to a
   // role that couldn't see it before this module existed.
-  | "sales"; // leads, pipeline, follow-ups, tasks (unification roadmap Phase 3) — admin-only,
+  | "sales" // leads, pipeline, follow-ups, tasks (unification roadmap Phase 3) — admin-only,
   // per the plan: CRM's own RBAC (territory-scoped SALES_EXECUTIVE/MANAGER/etc.) is dropped
   // on migration, so every CRM-origin feature in ERP is admin-only, same as hr.
+  | "accounts"; // chart of accounts, journal, financial periods, tax rates (unification
+  // roadmap Phase 4) — admin-only, same reasoning as sales/hr: CRM's own accounting RBAC
+  // (read/write/approve scopes per role) is dropped, every ERP admin gets full access.
 
 const GRANTS: Record<Role, readonly Capability[]> = {
-  admin: ["production", "beds", "quality", "receiving", "transfer", "purchasing", "dispatch", "hr", "sales"],
+  admin: ["production", "beds", "quality", "receiving", "transfer", "purchasing", "dispatch", "hr", "sales", "accounts"],
   supervisor: ["production", "beds"],
   qc: ["quality"],
   store: ["receiving", "transfer", "purchasing", "dispatch"],

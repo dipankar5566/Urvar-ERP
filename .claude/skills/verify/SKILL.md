@@ -391,3 +391,48 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   <scratchpad-script importing runReminderSweep via a file:// URL>`. A relative import from a
   scratchpad `.mts` file fails (`ERR_UNSUPPORTED_ESM_URL_SCHEME`) — use an explicit
   `file:///D:/Urvar-ERP/src/lib/...` specifier instead of a bare Windows path.
+
+## Gotchas found verifying Phase 4a (accounting ledger core)
+
+- **A standing `urvar_erp_test` database now exists** (a `pg_dump`/`pg_restore` clone of the
+  live `urvar_erp_dev`, with migration 0004 and `scripts/phase3a-migrate-users.mjs` already
+  applied), with `.env.test` (gitignored) pointing `DATABASE_URL` at it. `npm test` /
+  `npm run test:watch` (vitest, scoped to accounting per AGENTS.md's Test Expectations
+  exception) always run against this clone — `tests/setup.ts` loads `.env.test` first (dotenv
+  never overrides an already-set var, so `.env.test`'s `DATABASE_URL` wins over `.env`'s) and
+  refuses outright if `DATABASE_URL`'s database name is `urvar_erp_dev`. Unlike the disposable
+  `urvar_erp_verify_*` clones used for one-off feature verification, this one is meant to
+  persist and be reused across sessions and across `npm test` runs — don't drop it; re-clone
+  it from a fresh `pg_dump` of live data only when it's gone noticeably stale (the vitest
+  integration tests run inside a transaction that's always rolled back, so normal test runs
+  never dirty it; a Playwright UI verify run against it should stay read-only for the same
+  reason — see `phase4a-accounting-verify.mjs`, which deliberately never submits the "New
+  Journal Entry" form so this database stays a clean, reusable fixture).
+- **A Postgres `timestamp without time zone` column comes back from Drizzle (mode: "string")
+  as Postgres's own space-separated text** — `"2026-03-31 18:30:00"`, no `T`, no `Z`. Passing
+  that string straight into `new Date(...)` is parsed by V8 as **local** time (non-ISO,
+  implementation-defined), not UTC. On this machine (IST, UTC+5:30) that silently shifted a
+  computed test date backwards by 5.5 hours, landing it *before* the real period boundary and
+  failing every posting test in a 13-test cascade with "no financial period covers" that exact
+  date — even though the date came directly from that period's own `startDate`. Found and
+  fixed in `tests/helpers/db.ts`'s `openPeriodDate()`: parse the string as UTC explicitly
+  (`` `${str.replace(" ", "T")}Z` ``) so the round-trip through `.toISOString()` reproduces the
+  exact same literal digits Postgres's own string-literal comparison in
+  `lib/accounting/posting.ts`'s `findCoveringPeriod()` uses, then nudge a full day forward to
+  sit in the period's interior, clear of any boundary. This is the same family of bug as the
+  Phase 3e `reminder-cron` timezone gotcha above, but the opposite direction (there, raw SQL
+  `now()` picked up session-local digits instead of UTC digits; here, a column's own UTC-digit
+  text got mis-parsed as local) — the lesson both times is the same: never let a bare
+  `new Date(someStringFromPostgres)` cross the UTC/local boundary unexamined.
+- **Finding the financial period that covers a specific date needs a date-range query, not
+  "grab any row with the right status."** A test that closes "an OPEN period" by picking the
+  first unordered match, then expects posting into an unrelated date to fail, can close the
+  *wrong* period out of 12 real OPEN ones and let the posting through — looks like a posting-
+  service bug but is a test bug. Query `WHERE startDate <= date AND endDate >= date` for the
+  specific period under test, same as the posting service itself does.
+- **An account's seeded name is not its current real name.** `chart-of-accounts.ts`'s
+  `CHART_OF_ACCOUNTS` is seed-time reference data; the live chart has already been edited by
+  an accountant in at least one place (code `1110` is seeded as "Cash on Hand" but the real
+  live row is named "Petty Cash") — `renameLedgerAccount()`'s own docstring says names may be
+  edited, and this is a real example, not a test artifact. Don't assert on an account's name
+  matching the seed file; assert on its `code`, which is the stable identity.

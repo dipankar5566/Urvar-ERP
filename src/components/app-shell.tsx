@@ -28,6 +28,10 @@ import {
   Navigation,
   Phone,
   BarChart3,
+  Calculator,
+  BookText,
+  CalendarRange,
+  Percent,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
@@ -58,6 +62,10 @@ const NAV = [
   { href: "/field-visits", label: "Field Visits", icon: Navigation, capability: "sales" as Capability },
   { href: "/calls", label: "Calls", icon: Phone, capability: "sales" as Capability },
   { href: "/reports", label: "Reports", icon: BarChart3, capability: "sales" as Capability },
+  { href: "/accounting", label: "Chart of Accounts", icon: Calculator, capability: "accounts" as Capability },
+  { href: "/accounting/journal", label: "Journal", icon: BookText, capability: "accounts" as Capability },
+  { href: "/accounting/periods", label: "Periods", icon: CalendarRange, capability: "accounts" as Capability },
+  { href: "/accounting/tax-rates", label: "Tax Rates", icon: Percent, capability: "accounts" as Capability },
   { href: "/masters", label: "Masters", icon: Settings2, adminOnly: true },
 ];
 

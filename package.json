@@ -10,7 +10,9 @@
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:seed": "tsx --env-file=.env src/db/seed.ts && tsx --env-file=.env src/db/seed-beds.ts"
+    "db:seed": "tsx --env-file=.env src/db/seed.ts && tsx --env-file=.env src/db/seed-beds.ts",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
@@ -20,6 +22,7 @@
     "@react-pdf/renderer": "^4.9.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "decimal.js": "^10.6.0",
     "drizzle-orm": "^0.45.2",
     "exceljs": "^4.4.0",
     "fast-xml-parser": "^5.12.1",
@@ -56,6 +59,7 @@
     "playwright": "^1.61.1",
     "tailwindcss": "^4",
     "tsx": "^4.23.0",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^3.2.7"
   }
 }
