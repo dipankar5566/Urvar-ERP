@@ -13,6 +13,15 @@ export const users = pgTable("users", {
   role: text("role", { enum: ["admin", "supervisor", "qc", "store", "viewer"] }).notNull().default("supervisor"),
   active: boolean("active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  // Unification roadmap Phase 3a: identifies this ERP login as a CRM user
+  // (crm."User".id) once that user is migrated over, and carries their Plivo
+  // SIP credentials (plivoPasswordEnc uses src/lib/crypto.ts — same
+  // ENCRYPTION_KEY/algorithm CRM already uses, so its ciphertext is portable
+  // as-is). All nullable: unset for every user until Phase 3a actually runs.
+  crmUserId: text("crm_user_id").unique(),
+  plivoEndpointId: text("plivo_endpoint_id"),
+  plivoUsername: text("plivo_username").unique(),
+  plivoPasswordEnc: text("plivo_password_enc"),
 });
 
 export const products = pgTable("products", {
