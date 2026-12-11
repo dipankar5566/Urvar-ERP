@@ -277,6 +277,16 @@ curl -H "Cookie: urvar_session=$COOKIE" http://localhost:PORT/dashboard
   assert the toast text and end the scenario there instead of clicking
   through it.
 
+- **dnd-kit's `useDraggable`/`useDroppable` cause a React hydration-mismatch warning** when
+  the component tree they're in is server-rendered (the normal case for any Server Component
+  page's client children) — found verifying Phase 3b's pipeline board via a real browser
+  console-error check. Fix: render the `DndContext`-wrapped tree only once mounted on the
+  client, using `useSyncExternalStore(() => () => {}, () => true, () => false)` for the
+  mount flag — not `useEffect(() => setState(true), [])`, which this repo's lint config flags
+  as "calling setState synchronously within an effect can trigger cascading renders". See
+  `PipelineBoard` in `src/app/(app)/sales/sales-view.tsx`. Likely the same fix will be needed
+  for Leaflet/`react-leaflet` (Phase 3c) and `@dnd-kit`'s other planned use (same library).
+
 ## Verifying without touching production data (Postgres era)
 
 The live DB is `urvar_erp_dev` (despite the name — it's what `.env`/PM2 serve). To drive
@@ -303,6 +313,21 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   be renamed into `.next`. Use it only to prove the build passes, then deploy with the normal
   `npx next build` + `npx pm2 restart urvar-erp` back to back.
 - Port 3002 is taken on this machine.
+- **Port 3010 is also taken — by the live `urvar-voice-agent` PM2 app**, not a leftover dev
+  process. `netstat -ano` on 3010 shows a `node.exe` running
+  `D:\urvar-crm\node_modules\tsx\dist\preflight...`; its parent is PM2. Killing it (even by
+  PID, even repeatedly while hunting for what's holding the port) just makes PM2's supervisor
+  respawn it immediately with a new PID each time — happened for real during Phase 3b
+  verification, 32 restarts before it was recognized and stopped. Confirm with `npx pm2 list`
+  / `pm2 logs <app> --nostream` before touching anything on an unfamiliar port, and always
+  pick a scratch port by checking `netstat -ano | grep LISTENING` is empty for it first (3005,
+  3011–3015 confirmed free), never reuse 3010/3002/3001/3000/3-whatever-HR-uses blind.
+- **If you must kill a stray process found via `netstat`, use `taskkill /PID <x> /F /T`
+  (the `/T` kills the whole tree)**, not a bare `/F`. A Node script launched with
+  `spawn(..., { shell: true })` has a `cmd.exe` → `npx` → real `node.exe` chain; killing just
+  the top PID leaves the actual listener alive, so a retry on the same port reports
+  `EADDRINUSE` again with what looks like a fresh PID — easy to misread as "something keeps
+  reviving itself" when it's really the same orphaned child the untargeted kill never reached.
 
 ## Gotchas found in Releases 2–3
 
