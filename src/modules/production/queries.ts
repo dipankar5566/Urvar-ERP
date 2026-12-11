@@ -13,10 +13,15 @@ import {
   inventoryTransactions,
   items,
 } from "@/db/schema";
+import { crmOrders, crmCustomers } from "@/db/crm-schema";
 
-// Pending sales-handoff requests from CRM (see D:\urvar-erp's Phase 4
-// integration) — a supervisor reviews these and converts each into a real
-// production order via the existing New Order form.
+// Pending sales-handoff requests created from an accepted crm."Order"
+// (unification roadmap — see src/lib/production-handoff.ts) — a
+// supervisor reviews these and converts each into a real production order
+// via the existing New Order form. Order number / customer name are read
+// through crmOrderId (a real link, both tables are in this one database
+// now) rather than copied onto the row, unlike the old external-relay
+// design this replaced.
 export async function getPendingProductionRequests() {
   return db
     .select({
@@ -25,12 +30,14 @@ export async function getPendingProductionRequests() {
       productName: products.name,
       requestedQty: productionRequests.requestedQty,
       uom: productionRequests.uom,
-      crmQuotationNumber: productionRequests.crmQuotationNumber,
-      crmCustomerName: productionRequests.crmCustomerName,
+      orderNumber: crmOrders.orderNumber,
+      customerName: crmCustomers.name,
       createdAt: productionRequests.createdAt,
     })
     .from(productionRequests)
     .innerJoin(products, eq(productionRequests.productId, products.id))
+    .innerJoin(crmOrders, eq(crmOrders.id, productionRequests.crmOrderId))
+    .innerJoin(crmCustomers, eq(crmCustomers.id, crmOrders.customerId))
     .where(eq(productionRequests.status, "pending"))
     .orderBy(asc(productionRequests.createdAt));
 }

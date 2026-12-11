@@ -24,7 +24,6 @@ import { postTransaction, writeAudit } from "@/lib/ledger";
 import { nextDocNumber, nextBatchNumber } from "@/lib/numbering";
 import { localDateISO, parseBackdate, parseStoredDate } from "@/lib/dates";
 import { pickFifoLots, type FifoPick } from "@/lib/fifo";
-import { writeCrmTraceEvent } from "@/lib/crm-trace";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
@@ -497,12 +496,6 @@ export async function completeProductionOrder(formData: FormData): Promise<Actio
         overheadCost: data.overheadCost,
         ...(backdate ? { backdatedTo: now.toISOString(), reason: data.backdateReason || null } : {}),
       },
-    });
-
-    await writeCrmTraceEvent(db, order.id, "production_order_completed", {
-      batchNo,
-      qtyProduced: data.actualQty,
-      yieldPct,
     });
 
     revalidatePath("/production");

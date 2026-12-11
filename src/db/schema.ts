@@ -594,40 +594,31 @@ export const auditLog = pgTable(
 
 // ---------- CRM integration ----------
 
-// Sales-handoff staging row created from a won CRM quotation. Deliberately
-// NOT a real production_orders row — createProductionOrder() requires
-// formula/template/warehouse/supervisor/shift that a sales quotation can't
-// supply. A supervisor reviews this and converts it via the existing,
-// unmodified create-order flow.
+// Sales-handoff staging row created from an accepted crm."Order" (see
+// src/lib/production-handoff.ts, called from the quotation-accept paths).
+// Deliberately NOT a real production_orders row — createProductionOrder()
+// requires formula/template/warehouse/supervisor/shift that a sales order
+// can't supply. A supervisor reviews this and converts it via the
+// existing, unmodified create-order flow.
+//
+// Unification roadmap: this used to be populated by an external
+// "integration service" POSTing to /api/integration/production-requests
+// (deleted — see AGENTS.md's standing rules) with denormalized
+// crmQuotationId/crmQuotationNumber/crmCustomerId/crmCustomerName/
+// crmCustomerNumber text columns, because CRM's database was a separate
+// system reachable only over that relay. Now that crm."Order" lives in
+// this same database (Phase 2), crmOrderId is a real link — quotation
+// number and customer name are read through it (production/queries.ts),
+// not copied here.
 export const productionRequests = pgTable("production_requests", {
   id: serial("id").primaryKey(),
   productId: integer("product_id").notNull().references(() => products.id),
   requestedQty: doublePrecision("requested_qty").notNull(),
   uom: text("uom", { enum: ["kg", "ton", "bag", "litre", "nos", "tractor", "roll"] }).notNull(),
-  crmQuotationId: text("crm_quotation_id").notNull(),
-  crmOrderId: text("crm_order_id"),
-  crmQuotationNumber: text("crm_quotation_number"),
-  crmCustomerId: text("crm_customer_id"),
-  crmCustomerName: text("crm_customer_name"),
-  crmCustomerNumber: text("crm_customer_number"),
+  crmOrderId: text("crm_order_id").notNull(),
   status: text("status", { enum: ["pending", "converted", "dismissed"] }).notNull().default("pending"),
   convertedOrderId: integer("converted_order_id").references(() => productionOrders.id),
   dismissedReason: text("dismissed_reason"),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
-});
-
-// Append-only outbox for events the integration service relays to CRM.
-// No "processed" flag by design — idempotency/cursor tracking lives
-// entirely in the integration service's own storage, not here.
-export const erpOutboxEvents = pgTable("erp_outbox_events", {
-  id: serial("id").primaryKey(),
-  eventType: text("event_type", {
-    // product_created/product_updated deliberately not modeled as outbox
-    // events — product master sync (Phase 5) uses a periodic FDW
-    // pull-and-upsert job instead of an event relay, per the plan.
-    enum: ["production_order_completed", "batch_released", "batch_dispatched"],
-  }).notNull(),
-  payload: text("payload").notNull(), // JSON
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
 });
 

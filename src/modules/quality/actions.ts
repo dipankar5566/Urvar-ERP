@@ -8,7 +8,6 @@ import { lots, batches, batchTestResults, capas } from "@/db/schema";
 import { requireCapability } from "@/lib/session";
 import { atomic, writeAudit } from "@/lib/ledger";
 import { nextDocNumber } from "@/lib/numbering";
-import { writeCrmTraceEvent } from "@/lib/crm-trace";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
@@ -98,13 +97,6 @@ async function transitionBatch(
     after: { qcStatus: to, ...extra },
   });
 
-  if (to === "released") {
-    await writeCrmTraceEvent(tx, batch.orderId, "batch_released", {
-      batchNo: batch.batchNo,
-      qtyProduced: batch.qtyProduced,
-      uom: batch.uom,
-    });
-  }
 }
 
 export async function collectSample(batchId: number): Promise<ActionResult> {

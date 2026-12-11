@@ -20,6 +20,7 @@ import { requireCapability } from "@/lib/session";
 import { atomic, writeAudit } from "@/lib/ledger";
 import { nextQuotationNumber, nextOrderNumber } from "@/lib/numbering";
 import { sendEmail, isEmailConfigured } from "@/lib/email";
+import { createProductionRequestsFromOrder } from "@/lib/production-handoff";
 import { renderQuotationPdf, type QuotationPdfData } from "@/modules/quotations/pdf";
 import type { ActionResult } from "@/modules/masters/actions";
 
@@ -315,6 +316,8 @@ export async function updateQuotationStatus(
         for (const item of items) {
           await tx.insert(crmOrderItems).values({ ...item, orderId });
         }
+
+        await createProductionRequestsFromOrder(tx, orderId);
       } else if (data.status === "REJECTED") {
         await tx.update(crmQuotations).set({ status: "REJECTED", respondedAt: now, updatedAt: now }).where(eq(crmQuotations.id, quotationId));
       } else {

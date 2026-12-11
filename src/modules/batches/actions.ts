@@ -7,7 +7,6 @@ import { db } from "@/db";
 import { batches, items, stockBalances, batchDispatches } from "@/db/schema";
 import { requireCapability } from "@/lib/session";
 import { atomic, postTransaction, writeAudit } from "@/lib/ledger";
-import { writeCrmTraceEvent } from "@/lib/crm-trace";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
@@ -102,13 +101,6 @@ export async function markBatchDispatched(formData: FormData): Promise<ActionRes
         after: { qty: data.qty, newStatus, vehicleNo: data.vehicleNo, referenceNo: data.referenceNo, remarks: data.remarks },
       });
 
-      if (newStatus === "dispatched") {
-        await writeCrmTraceEvent(tx, batch.orderId, "batch_dispatched", {
-          batchNo: batch.batchNo,
-          qtyDispatched: data.qty,
-          uom: batch.uom,
-        });
-      }
     });
 
     revalidatePath("/batches");

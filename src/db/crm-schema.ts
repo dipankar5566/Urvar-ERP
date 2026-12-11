@@ -220,6 +220,10 @@ export const crmProducts = crmSchema.table("Product", {
   distributorPrice: numeric("distributorPrice", { precision: 12, scale: 2 }),
   gstPercent: numeric("gstPercent", { precision: 5, scale: 2 }).notNull(),
   isActive: boolean("isActive").notNull(),
+  // Phase 3a (scripts/phase3a-link-products.mjs): nullable FK to this
+  // SKU's ERP public.products row (one ERP product -> many CRM SKUs). Null
+  // for any CRM SKU not yet mapped by hand.
+  productId: integer("productId"),
 });
 
 export const crmQuotations = crmSchema.table("Quotation", {

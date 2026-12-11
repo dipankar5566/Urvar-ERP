@@ -17,6 +17,7 @@ import { users } from "@/db/schema";
 import { crmQuotations, crmQuotationItems, crmProducts, crmCustomers, crmOrders, crmOrderItems } from "@/db/crm-schema";
 import { atomic, writeAudit } from "@/lib/ledger";
 import { nextOrderNumber } from "@/lib/numbering";
+import { createProductionRequestsFromOrder } from "@/lib/production-handoff";
 import { fmtMoney } from "@/lib/format";
 
 function page(body: string): Response {
@@ -131,6 +132,8 @@ export async function POST(_request: Request, { params }: { params: Promise<{ to
           lineNumber: index + 1,
         });
       }
+
+      await createProductionRequestsFromOrder(tx, orderId);
 
       await writeAudit(tx, {
         actorId: creator.id,

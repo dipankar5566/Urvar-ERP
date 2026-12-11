@@ -26,9 +26,9 @@ export function ProductionRequestsView({ requests }: { requests: PendingProducti
       <div>
         <h1 className="text-xl font-semibold">Production Requests</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Sales handoffs from CRM — a won quotation lands here for review. Convert to start a real
-          production order (you still choose the formula, workflow, warehouse, supervisor, and
-          shift), or dismiss it.
+          Sales handoffs — an accepted quotation&apos;s order lands here for review. Convert to start a
+          real production order (you still choose the formula, workflow, warehouse, supervisor,
+          and shift), or dismiss it.
         </p>
       </div>
 
@@ -38,7 +38,7 @@ export function ProductionRequestsView({ requests }: { requests: PendingProducti
             <TableRow>
               <TableHead>Product</TableHead>
               <TableHead>Requested Qty</TableHead>
-              <TableHead>Quotation</TableHead>
+              <TableHead>Order</TableHead>
               <TableHead>Customer</TableHead>
               <TableHead>Received</TableHead>
               <TableHead className="w-40" />
@@ -59,10 +59,10 @@ export function ProductionRequestsView({ requests }: { requests: PendingProducti
                   {fmtQty(r.requestedQty)} {r.uom}
                 </TableCell>
                 <TableCell className="text-sm text-muted-foreground">
-                  {r.crmQuotationNumber ?? "—"}
+                  {r.orderNumber}
                 </TableCell>
                 <TableCell className="text-sm text-muted-foreground">
-                  {r.crmCustomerName ?? "—"}
+                  {r.customerName}
                 </TableCell>
                 <TableCell className="text-sm text-muted-foreground">{fmtDateTime(r.createdAt)}</TableCell>
                 <TableCell className="flex justify-end gap-2">
