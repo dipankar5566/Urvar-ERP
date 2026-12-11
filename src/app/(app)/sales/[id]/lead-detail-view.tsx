@@ -19,6 +19,7 @@ import { LEAD_STATUS_LABELS, LEAD_STATUS_VARIANT, STAGE_LABELS } from "@/modules
 import type { LeadDetail } from "@/modules/sales/queries";
 import { FieldVisitWidget } from "@/components/field-visit-widget";
 import type { FieldVisit } from "@/modules/field-visits/types";
+import { LogCallWidget } from "@/components/log-call-widget";
 
 function money(v: string | null): string {
   return v === null ? "—" : fmtMoney(Number(v));
@@ -145,9 +146,15 @@ export function LeadDetailView({
       )}
 
       {hasCrmIdentity && (
-        <div className="mb-6">
-          <h2 className="mb-2 font-medium">Field Visit</h2>
-          <FieldVisitWidget leadId={lead.id} openVisit={openFieldVisit} />
+        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start">
+          <div className="flex-1">
+            <h2 className="mb-2 font-medium">Field Visit</h2>
+            <FieldVisitWidget leadId={lead.id} openVisit={openFieldVisit} />
+          </div>
+          <div>
+            <h2 className="mb-2 font-medium">Calls</h2>
+            <LogCallWidget leadId={lead.id} />
+          </div>
         </div>
       )}
 

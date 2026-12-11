@@ -314,3 +314,54 @@ export const crmFieldVisits = crmSchema.table("FieldVisit", {
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
   updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
 });
+
+export const crmCallDirection = crmSchema.enum("CallDirection", ["INBOUND", "OUTBOUND"]);
+export const crmCallOutcome = crmSchema.enum("CallOutcome", [
+  "CONNECTED", "NOT_REACHABLE", "BUSY", "INTERESTED", "FOLLOW_UP_REQUIRED",
+  "QUOTATION_REQUESTED", "CONVERTED", "WRONG_NUMBER", "TRANSFERRED_TO_HUMAN",
+]);
+export const crmCallProvider = crmSchema.enum("CallProvider", ["MANUAL", "TWILIO", "PLIVO"]);
+export const crmMessagePurpose = crmSchema.enum("MessagePurpose", ["QUOTATION_SENT", "FOLLOWUP_REMINDER", "GENERAL"]);
+export const crmMessageDeliveryStatus = crmSchema.enum("MessageDeliveryStatus", ["QUEUED", "SENT", "DELIVERED", "FAILED"]);
+
+// AI-call fields (callMode, transcript, aiSummary/aiSentiment/aiIntentTags/
+// aiMetrics/aiStructured/aiAgentVersion, transferredToUserId, followUpId)
+// deliberately not declared — Phase 5 (voice agent port), out of scope for
+// this human-calling-only slice of Phase 3d. The real table has them; a
+// human-logged call just leaves them at their Prisma-side defaults.
+export const crmCalls = crmSchema.table("Call", {
+  id: text("id").primaryKey(),
+  leadId: text("leadId"),
+  customerId: text("customerId"),
+  userId: text("userId"),
+  direction: crmCallDirection("direction").notNull(),
+  outcome: crmCallOutcome("outcome"),
+  durationSeconds: integer("durationSeconds"),
+  notes: text("notes"),
+  calledAt: timestamp("calledAt", { mode: "string" }).notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  provider: crmCallProvider("provider").notNull(),
+  providerCallSid: text("providerCallSid"),
+  providerStatus: text("providerStatus"),
+  recordingUrl: text("recordingUrl"),
+  recordingSid: text("recordingSid"),
+  fromNumber: text("fromNumber"),
+  toNumber: text("toNumber"),
+});
+
+export const crmMessageLogs = crmSchema.table("MessageLog", {
+  id: text("id").primaryKey(),
+  leadId: text("leadId"),
+  customerId: text("customerId"),
+  quotationId: text("quotationId"),
+  sentById: text("sentById"),
+  channel: crmNotificationChannel("channel").notNull(),
+  purpose: crmMessagePurpose("purpose").notNull(),
+  recipient: text("recipient").notNull(),
+  subject: text("subject"),
+  status: crmMessageDeliveryStatus("status").notNull(),
+  providerMessageId: text("providerMessageId"),
+  errorMessage: text("errorMessage"),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  deliveredAt: timestamp("deliveredAt", { mode: "string" }),
+});

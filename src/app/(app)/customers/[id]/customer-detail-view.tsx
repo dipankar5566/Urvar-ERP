@@ -26,6 +26,7 @@ import type { CustomerDetail } from "@/modules/customers/queries";
 import type { Pin } from "../location-map";
 import { FieldVisitWidget } from "@/components/field-visit-widget";
 import type { FieldVisit } from "@/modules/field-visits/types";
+import { LogCallWidget } from "@/components/log-call-widget";
 
 const LocationMap = dynamic(() => import("../location-map"), {
   ssr: false,
@@ -165,9 +166,15 @@ export function CustomerDetailView({
       </div>
 
       {hasCrmIdentity && (
-        <div className="mb-6">
-          <h2 className="mb-2 font-medium">Field Visit</h2>
-          <FieldVisitWidget customerId={customer.id} openVisit={openFieldVisit} />
+        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start">
+          <div className="flex-1">
+            <h2 className="mb-2 font-medium">Field Visit</h2>
+            <FieldVisitWidget customerId={customer.id} openVisit={openFieldVisit} />
+          </div>
+          <div>
+            <h2 className="mb-2 font-medium">Calls</h2>
+            <LogCallWidget customerId={customer.id} />
+          </div>
         </div>
       )}
 

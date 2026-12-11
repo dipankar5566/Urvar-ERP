@@ -26,6 +26,7 @@ import {
   FileText,
   ShoppingCart,
   Navigation,
+  Phone,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
@@ -54,6 +55,7 @@ const NAV = [
   { href: "/quotations", label: "Quotations", icon: FileText, capability: "sales" as Capability },
   { href: "/orders", label: "Orders", icon: ShoppingCart, capability: "sales" as Capability },
   { href: "/field-visits", label: "Field Visits", icon: Navigation, capability: "sales" as Capability },
+  { href: "/calls", label: "Calls", icon: Phone, capability: "sales" as Capability },
   { href: "/masters", label: "Masters", icon: Settings2, adminOnly: true },
 ];
 
