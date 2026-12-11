@@ -24,6 +24,8 @@ import { updateCustomerLocation } from "@/modules/customers/actions";
 import { CUSTOMER_TYPE_LABELS, DEALER_TIER_LABELS, DEALER_TIER_VARIANT } from "@/modules/customers/badges";
 import type { CustomerDetail } from "@/modules/customers/queries";
 import type { Pin } from "../location-map";
+import { FieldVisitWidget } from "@/components/field-visit-widget";
+import type { FieldVisit } from "@/modules/field-visits/types";
 
 const LocationMap = dynamic(() => import("../location-map"), {
   ssr: false,
@@ -84,7 +86,15 @@ function LocationEditDialog({ customerId, pin }: { customerId: string; pin: Pin 
   );
 }
 
-export function CustomerDetailView({ detail, hasCrmIdentity }: { detail: CustomerDetail; hasCrmIdentity: boolean }) {
+export function CustomerDetailView({
+  detail,
+  hasCrmIdentity,
+  openFieldVisit,
+}: {
+  detail: CustomerDetail;
+  hasCrmIdentity: boolean;
+  openFieldVisit: FieldVisit | null;
+}) {
   const { customer, assignedToName, sourceLeadNumber } = detail;
   const pin: Pin | null = customer.latitude !== null && customer.longitude !== null ? { lat: customer.latitude, lng: customer.longitude } : null;
 
@@ -153,6 +163,13 @@ export function CustomerDetailView({ detail, hasCrmIdentity }: { detail: Custome
           <div>{fmtDateTime(customer.createdAt)}</div>
         </div>
       </div>
+
+      {hasCrmIdentity && (
+        <div className="mb-6">
+          <h2 className="mb-2 font-medium">Field Visit</h2>
+          <FieldVisitWidget customerId={customer.id} openVisit={openFieldVisit} />
+        </div>
+      )}
 
       <div className="mb-2 flex items-center justify-between">
         <h2 className="font-medium">Location</h2>

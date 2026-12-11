@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { requireCapability } from "@/lib/session";
 import { getCustomerDetail } from "@/modules/customers/queries";
+import { getOpenFieldVisit } from "@/modules/field-visits/queries";
 import { CustomerDetailView } from "./customer-detail-view";
 
 export default async function CustomerDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -9,5 +10,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
   const detail = await getCustomerDetail(id);
   if (!detail) notFound();
 
-  return <CustomerDetailView detail={detail} hasCrmIdentity={!!user.crmUserId} />;
+  const openFieldVisit = user.crmUserId ? await getOpenFieldVisit(user.crmUserId) : null;
+
+  return <CustomerDetailView detail={detail} hasCrmIdentity={!!user.crmUserId} openFieldVisit={openFieldVisit} />;
 }

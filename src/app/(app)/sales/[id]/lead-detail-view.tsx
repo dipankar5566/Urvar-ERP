@@ -17,6 +17,8 @@ import { addLeadNote, createFollowUp, completeFollowUp, createTask, completeTask
 import { convertLeadToCustomer } from "@/modules/customers/actions";
 import { LEAD_STATUS_LABELS, LEAD_STATUS_VARIANT, STAGE_LABELS } from "@/modules/sales/badges";
 import type { LeadDetail } from "@/modules/sales/queries";
+import { FieldVisitWidget } from "@/components/field-visit-widget";
+import type { FieldVisit } from "@/modules/field-visits/types";
 
 function money(v: string | null): string {
   return v === null ? "—" : fmtMoney(Number(v));
@@ -45,7 +47,15 @@ function ConvertToCustomerButton({ leadId }: { leadId: string }) {
   );
 }
 
-export function LeadDetailView({ detail, hasCrmIdentity }: { detail: LeadDetail; hasCrmIdentity: boolean }) {
+export function LeadDetailView({
+  detail,
+  hasCrmIdentity,
+  openFieldVisit,
+}: {
+  detail: LeadDetail;
+  hasCrmIdentity: boolean;
+  openFieldVisit: FieldVisit | null;
+}) {
   const { lead, assignedToName, pipeline, stageHistory, activities, followUps, tasks } = detail;
   const [isPending, startTransition] = useTransition();
   const noteRef = useRef<HTMLFormElement>(null);
@@ -132,6 +142,13 @@ export function LeadDetailView({ detail, hasCrmIdentity }: { detail: LeadDetail;
         <p className="mb-4 text-xs text-destructive">
           Your account isn&apos;t linked to a CRM identity — adding notes, follow-ups and tasks is disabled for you.
         </p>
+      )}
+
+      {hasCrmIdentity && (
+        <div className="mb-6">
+          <h2 className="mb-2 font-medium">Field Visit</h2>
+          <FieldVisitWidget leadId={lead.id} openVisit={openFieldVisit} />
+        </div>
       )}
 
       <div className="grid gap-6 sm:grid-cols-2">

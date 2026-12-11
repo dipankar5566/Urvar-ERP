@@ -293,3 +293,24 @@ export const crmOrderItems = crmSchema.table("OrderItem", {
   quantityInvoiced: numeric("quantityInvoiced", { precision: 12, scale: 2 }).notNull(),
   lineNumber: integer("lineNumber").notNull(),
 });
+
+// Phase 3d. Photos attach via crm."File" (relatedFieldVisitId) — not ported
+// yet, lands with OCR document upload (same shared storage infra), so this
+// increment is GPS check-in/out only, no photos.
+export const crmFieldVisits = crmSchema.table("FieldVisit", {
+  id: text("id").primaryKey(),
+  leadId: text("leadId"),
+  customerId: text("customerId"),
+  userId: text("userId").notNull(),
+  checkInAt: timestamp("checkInAt", { mode: "string" }).notNull(),
+  checkInLat: doublePrecision("checkInLat").notNull(),
+  checkInLng: doublePrecision("checkInLng").notNull(),
+  checkInAccuracy: doublePrecision("checkInAccuracy"),
+  checkOutAt: timestamp("checkOutAt", { mode: "string" }),
+  checkOutLat: doublePrecision("checkOutLat"),
+  checkOutLng: doublePrecision("checkOutLng"),
+  checkOutAccuracy: doublePrecision("checkOutAccuracy"),
+  notes: text("notes"),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
