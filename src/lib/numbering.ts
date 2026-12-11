@@ -89,39 +89,62 @@ export async function nextDocNumber(tx: DbOrTx, prefix: ErpPrefix, date = new Da
 // CRM's own LD-/CUST-/QT-/ORD- numbering (D:\urvar-crm\src\lib\id-sequences.ts)
 // still runs on COUNT(*)+1 as of this writing — not yet migrated onto
 // DocumentSeries on the CRM side (see AGENTS.md's standing rules; tracked as
-// "not done yet" in the unification plan). The first time ERP mints an LD-
-// number it must not collide with CRM's own count-based numbers, so unlike
-// nextDocNumber (which always starts a fresh period at 1 — ERP's own
-// LOT/PO/etc. never had pre-existing numbers in a DocumentSeries row), the
-// LEAD series seeds its very first row from the highest LD- number crm.Lead
-// already has for that year, not from 1.
-async function seedLeadNumber(tx: DbOrTx, year: number): Promise<number> {
-  const pattern = `LD-${year}-%`;
+// "not done yet" in the unification plan). The first time ERP mints one of
+// these numbers it must not collide with CRM's own count-based numbers, so
+// unlike nextDocNumber (which always starts a fresh period at 1 — ERP's own
+// LOT/PO/etc. never had pre-existing numbers in a DocumentSeries row), each
+// of these series seeds its very first row from the highest number CRM's
+// table already has for that year, not from 1. Shared by Lead/Quotation/
+// Order, which are all year-keyed (LD-YYYY-####, QT-YYYY-####,
+// ORD-YYYY-####) — Customer's CUST-#### has no year, so it stays separate
+// below rather than forcing a fourth shape into this helper.
+async function seedYearKeyedNumber(tx: DbOrTx, table: string, column: string, prefix: string, year: number): Promise<number> {
+  const pattern = `${prefix}-${year}-%`;
   const result = await tx.execute(sql`
-    SELECT COALESCE(MAX(SUBSTRING("leadNumber" FROM '[0-9]+$')::int), 0) AS "maxN"
-    FROM crm."Lead" WHERE "leadNumber" LIKE ${pattern}
+    SELECT COALESCE(MAX(SUBSTRING(${sql.raw(`"${column}"`)} FROM '[0-9]+$')::int), 0) AS "maxN"
+    FROM crm.${sql.raw(`"${table}"`)} WHERE ${sql.raw(`"${column}"`)} LIKE ${pattern}
   `);
   return Number((result.rows[0] as { maxN: number | string }).maxN);
 }
 
-export async function nextLeadNumber(tx: DbOrTx, date = new Date()): Promise<string> {
+async function nextYearKeyedCrmNumber(
+  tx: DbOrTx,
+  documentType: string,
+  table: string,
+  column: string,
+  prefix: string,
+  padding: number,
+  date: Date
+): Promise<string> {
   const year = date.getFullYear();
   const company = await companyId(tx);
 
-  let row = await advance(tx, company, "LEAD", year);
+  let row = await advance(tx, company, documentType, year);
   if (!row) {
-    const seed = await seedLeadNumber(tx, year);
+    const seed = await seedYearKeyedNumber(tx, table, column, prefix, year);
     await tx.execute(sql`
       INSERT INTO crm."DocumentSeries"
         (id, "companyId", "documentType", "financialYear", prefix, padding, "nextNumber", "createdAt", "updatedAt")
-      VALUES (${randomUUID()}, ${company}, 'LEAD', ${year}, 'LD', 4, ${seed + 1}, NOW(), NOW())
+      VALUES (${randomUUID()}, ${company}, ${documentType}, ${year}, ${prefix}, ${padding}, ${seed + 1}, NOW(), NOW())
       ON CONFLICT ("companyId", "documentType", "financialYear") DO NOTHING
     `);
-    row = await advance(tx, company, "LEAD", year);
+    row = await advance(tx, company, documentType, year);
   }
-  if (!row) throw new Error(`Could not allocate a lead number for ${year}`);
+  if (!row) throw new Error(`Could not allocate a ${documentType} number for ${year}`);
 
   return `${row.prefix}-${year}-${String(row.allocated).padStart(row.padding, "0")}`;
+}
+
+export async function nextLeadNumber(tx: DbOrTx, date = new Date()): Promise<string> {
+  return nextYearKeyedCrmNumber(tx, "LEAD", "Lead", "leadNumber", "LD", 4, date);
+}
+
+export async function nextQuotationNumber(tx: DbOrTx, date = new Date()): Promise<string> {
+  return nextYearKeyedCrmNumber(tx, "QUOTATION", "Quotation", "quotationNumber", "QT", 4, date);
+}
+
+export async function nextOrderNumber(tx: DbOrTx, date = new Date()): Promise<string> {
+  return nextYearKeyedCrmNumber(tx, "ORDER", "Order", "orderNumber", "ORD", 4, date);
 }
 
 // customerNumber has no year component (CUST-####, not CUST-YYYY-####,

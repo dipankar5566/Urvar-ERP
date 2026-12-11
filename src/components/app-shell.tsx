@@ -23,6 +23,8 @@ import {
   Users,
   Briefcase,
   Contact2,
+  FileText,
+  ShoppingCart,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
@@ -48,6 +50,8 @@ const NAV = [
   { href: "/hr", label: "HR", icon: Users, capability: "hr" as Capability },
   { href: "/sales", label: "Sales", icon: Briefcase, capability: "sales" as Capability },
   { href: "/customers", label: "Customers", icon: Contact2, capability: "sales" as Capability },
+  { href: "/quotations", label: "Quotations", icon: FileText, capability: "sales" as Capability },
+  { href: "/orders", label: "Orders", icon: ShoppingCart, capability: "sales" as Capability },
   { href: "/masters", label: "Masters", icon: Settings2, adminOnly: true },
 ];
 

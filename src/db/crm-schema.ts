@@ -48,6 +48,13 @@ export const crmNotificationType = crmSchema.enum("NotificationType", [
 ]);
 export const crmNotificationChannel = crmSchema.enum("NotificationChannel", ["IN_APP", "EMAIL", "WHATSAPP"]);
 export const crmDealerTier = crmSchema.enum("DealerTier", ["GOLD", "SILVER", "BRONZE"]);
+export const crmProductCategory = crmSchema.enum("ProductCategory", [
+  "VERMICOMPOST", "PROM", "HUMIC_ACID", "ORGANIC_FERTILIZER", "MICRONUTRIENT",
+  "SOIL_CONDITIONER", "BIO_FERTILIZER", "CROP_NUTRITION",
+]);
+export const crmQuotationStatus = crmSchema.enum("QuotationStatus", ["DRAFT", "SENT", "ACCEPTED", "REJECTED", "EXPIRED"]);
+export const crmOrderStatus = crmSchema.enum("OrderStatus", ["CONFIRMED", "DELIVERED", "CANCELLED"]);
+export const crmPaymentStatus = crmSchema.enum("PaymentStatus", ["PENDING", "PARTIAL", "PAID"]);
 
 // Minimal projection of crm."User" — just enough to show/attribute a name.
 // ERP's own `users.crm_user_id` (Phase 3a) is how an ERP login maps to a row
@@ -196,4 +203,89 @@ export const crmNotifications = crmSchema.table("Notification", {
   relatedCustomerId: text("relatedCustomerId"),
   isRead: boolean("isRead").notNull(),
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+// Minimal projection of crm."Product" — CRM's SKU-level catalog (price/GST/
+// pack size), distinct from ERP's own coarser `public.products` (Phase 3a
+// links the two one-way via this table's nullable productId, not mirrored
+// here since nothing in the quotation/order flow needs to read it back).
+export const crmProducts = crmSchema.table("Product", {
+  id: text("id").primaryKey(),
+  sku: text("sku").notNull(),
+  name: text("name").notNull(),
+  category: crmProductCategory("category").notNull(),
+  unit: text("unit").notNull(),
+  mrp: numeric("mrp", { precision: 12, scale: 2 }).notNull(),
+  dealerPrice: numeric("dealerPrice", { precision: 12, scale: 2 }),
+  distributorPrice: numeric("distributorPrice", { precision: 12, scale: 2 }),
+  gstPercent: numeric("gstPercent", { precision: 5, scale: 2 }).notNull(),
+  isActive: boolean("isActive").notNull(),
+});
+
+export const crmQuotations = crmSchema.table("Quotation", {
+  id: text("id").primaryKey(),
+  quotationNumber: text("quotationNumber").notNull(),
+  leadId: text("leadId"),
+  customerId: text("customerId"),
+  createdById: text("createdById").notNull(),
+  status: crmQuotationStatus("status").notNull(),
+  validUntil: timestamp("validUntil", { mode: "string" }),
+  subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
+  discountPercent: numeric("discountPercent", { precision: 5, scale: 2 }).notNull(),
+  discountAmount: numeric("discountAmount", { precision: 14, scale: 2 }).notNull(),
+  freightAmount: numeric("freightAmount", { precision: 12, scale: 2 }).notNull(),
+  taxAmount: numeric("taxAmount", { precision: 14, scale: 2 }).notNull(),
+  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
+  termsAndConditions: text("termsAndConditions"),
+  notes: text("notes"),
+  sentAt: timestamp("sentAt", { mode: "string" }),
+  respondedAt: timestamp("respondedAt", { mode: "string" }),
+  // Phase 6 of CRM's own sales-funnel roadmap: an unguessable bearer token
+  // minted when a quotation first moves to SENT, letting the customer
+  // accept it via an emailed link (/api/quotations/accept/[token]) with no
+  // session. Nullable because DRAFT quotations have none yet.
+  acceptToken: text("acceptToken"),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+export const crmQuotationItems = crmSchema.table("QuotationItem", {
+  id: text("id").primaryKey(),
+  quotationId: text("quotationId").notNull(),
+  productId: text("productId").notNull(),
+  description: text("description"),
+  quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
+  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
+  discountPercent: numeric("discountPercent", { precision: 5, scale: 2 }).notNull(),
+  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
+});
+
+export const crmOrders = crmSchema.table("Order", {
+  id: text("id").primaryKey(),
+  orderNumber: text("orderNumber").notNull(),
+  quotationId: text("quotationId"),
+  customerId: text("customerId").notNull(),
+  leadId: text("leadId"),
+  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
+  status: crmOrderStatus("status").notNull(),
+  paymentStatus: crmPaymentStatus("paymentStatus").notNull(),
+  state: text("state").notNull(),
+  district: text("district").notNull(),
+  orderedAt: timestamp("orderedAt", { mode: "string" }).notNull(),
+  deliveredAt: timestamp("deliveredAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+export const crmOrderItems = crmSchema.table("OrderItem", {
+  id: text("id").primaryKey(),
+  orderId: text("orderId").notNull(),
+  productId: text("productId"),
+  description: text("description").notNull(),
+  quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
+  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
+  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
+  quantityInvoiced: numeric("quantityInvoiced", { precision: 12, scale: 2 }).notNull(),
+  lineNumber: integer("lineNumber").notNull(),
 });
