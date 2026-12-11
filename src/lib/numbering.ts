@@ -124,6 +124,40 @@ export async function nextLeadNumber(tx: DbOrTx, date = new Date()): Promise<str
   return `${row.prefix}-${year}-${String(row.allocated).padStart(row.padding, "0")}`;
 }
 
+// customerNumber has no year component (CUST-####, not CUST-YYYY-####,
+// per D:\urvar-crm\src\lib\id-sequences.ts's generateCustomerNumber) —
+// financialYear is a fixed bucket here, not an actual period, same trick
+// ERP's own prefixes use for YYMM in nextDocNumber above. Seeded from CRM's
+// existing highest number for the same reason nextLeadNumber is.
+const CUSTOMER_SERIES_PERIOD = 0;
+
+async function seedCustomerNumber(tx: DbOrTx): Promise<number> {
+  const result = await tx.execute(sql`
+    SELECT COALESCE(MAX(SUBSTRING("customerNumber" FROM '[0-9]+$')::int), 0) AS "maxN"
+    FROM crm."Customer" WHERE "customerNumber" LIKE 'CUST-%'
+  `);
+  return Number((result.rows[0] as { maxN: number | string }).maxN);
+}
+
+export async function nextCustomerNumber(tx: DbOrTx): Promise<string> {
+  const company = await companyId(tx);
+
+  let row = await advance(tx, company, "CUSTOMER", CUSTOMER_SERIES_PERIOD);
+  if (!row) {
+    const seed = await seedCustomerNumber(tx);
+    await tx.execute(sql`
+      INSERT INTO crm."DocumentSeries"
+        (id, "companyId", "documentType", "financialYear", prefix, padding, "nextNumber", "createdAt", "updatedAt")
+      VALUES (${randomUUID()}, ${company}, 'CUSTOMER', ${CUSTOMER_SERIES_PERIOD}, 'CUST', 4, ${seed + 1}, NOW(), NOW())
+      ON CONFLICT ("companyId", "documentType", "financialYear") DO NOTHING
+    `);
+    row = await advance(tx, company, "CUSTOMER", CUSTOMER_SERIES_PERIOD);
+  }
+  if (!row) throw new Error("Could not allocate a customer number");
+
+  return `${row.prefix}-${String(row.allocated).padStart(row.padding, "0")}`;
+}
+
 export async function nextBatchNumber(tx: DbOrTx, productCode: string, date = new Date()): Promise<string> {
   const day = yymmdd(date);
   const pattern = `UV-${productCode}-${day}-%`;

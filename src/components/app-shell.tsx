@@ -22,6 +22,7 @@ import {
   KeyRound,
   Users,
   Briefcase,
+  Contact2,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
@@ -46,6 +47,7 @@ const NAV = [
   { href: "/procurement", label: "Procurement", icon: Truck },
   { href: "/hr", label: "HR", icon: Users, capability: "hr" as Capability },
   { href: "/sales", label: "Sales", icon: Briefcase, capability: "sales" as Capability },
+  { href: "/customers", label: "Customers", icon: Contact2, capability: "sales" as Capability },
   { href: "/masters", label: "Masters", icon: Settings2, adminOnly: true },
 ];
 

@@ -2,8 +2,9 @@
 
 import { useRef, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, UserCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,11 +14,35 @@ import { NativeSelect } from "@/components/form-dialog";
 import { fmtMoney } from "@/lib/format";
 import { fmtDateTime } from "@/lib/dates";
 import { addLeadNote, createFollowUp, completeFollowUp, createTask, completeTask } from "@/modules/sales/actions";
+import { convertLeadToCustomer } from "@/modules/customers/actions";
 import { LEAD_STATUS_LABELS, LEAD_STATUS_VARIANT, STAGE_LABELS } from "@/modules/sales/badges";
 import type { LeadDetail } from "@/modules/sales/queries";
 
 function money(v: string | null): string {
   return v === null ? "—" : fmtMoney(Number(v));
+}
+
+function ConvertToCustomerButton({ leadId }: { leadId: string }) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+
+  function handleConvert() {
+    startTransition(async () => {
+      const result = await convertLeadToCustomer(leadId);
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Converted to customer");
+      router.push(`/customers/${result.customerId}`);
+    });
+  }
+
+  return (
+    <Button size="sm" variant="outline" disabled={pending} onClick={handleConvert}>
+      <UserCheck className="mr-1 size-4" /> Convert to Customer
+    </Button>
+  );
 }
 
 export function LeadDetailView({ detail, hasCrmIdentity }: { detail: LeadDetail; hasCrmIdentity: boolean }) {
@@ -59,9 +84,12 @@ export function LeadDetailView({ detail, hasCrmIdentity }: { detail: LeadDetail;
 
   return (
     <div className="mx-auto max-w-4xl">
-      <Link href="/sales" className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ArrowLeft className="size-4" /> Back to Sales
-      </Link>
+      <div className="mb-4 flex items-center justify-between">
+        <Link href="/sales" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+          <ArrowLeft className="size-4" /> Back to Sales
+        </Link>
+        {hasCrmIdentity && !lead.convertedAt && <ConvertToCustomerButton leadId={lead.id} />}
+      </div>
 
       <div className="mb-4 flex items-start justify-between">
         <div>
@@ -69,6 +97,11 @@ export function LeadDetailView({ detail, hasCrmIdentity }: { detail: LeadDetail;
           <p className="text-sm text-muted-foreground">
             {lead.leadNumber} · {lead.phone} · {lead.district}, {lead.state}
           </p>
+          {lead.convertedAt && (
+            <p className="mt-1 text-xs text-success">
+              Converted to a customer on {fmtDateTime(lead.convertedAt)}.
+            </p>
+          )}
         </div>
         <div className="text-right">
           <Badge variant={LEAD_STATUS_VARIANT[lead.status]}>{LEAD_STATUS_LABELS[lead.status]}</Badge>

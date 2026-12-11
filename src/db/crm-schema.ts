@@ -16,7 +16,7 @@
 // Non-functional until the crm schema actually exists (Phase 2 live
 // cutover) — queries against these tables throw "schema crm does not exist"
 // until then.
-import { pgSchema, text, integer, boolean, timestamp, numeric, jsonb } from "drizzle-orm/pg-core";
+import { pgSchema, text, integer, boolean, timestamp, numeric, jsonb, doublePrecision } from "drizzle-orm/pg-core";
 
 export const crmSchema = pgSchema("crm");
 
@@ -47,6 +47,7 @@ export const crmNotificationType = crmSchema.enum("NotificationType", [
   "FOLLOWUP_DUE", "LEAD_ASSIGNED", "QUOTATION_RESPONSE", "TASK_ASSIGNED", "TASK_DUE", "STAGE_CHANGE", "GENERAL",
 ]);
 export const crmNotificationChannel = crmSchema.enum("NotificationChannel", ["IN_APP", "EMAIL", "WHATSAPP"]);
+export const crmDealerTier = crmSchema.enum("DealerTier", ["GOLD", "SILVER", "BRONZE"]);
 
 // Minimal projection of crm."User" — just enough to show/attribute a name.
 // ERP's own `users.crm_user_id` (Phase 3a) is how an ERP login maps to a row
@@ -57,13 +58,36 @@ export const crmUsers = crmSchema.table("User", {
   email: text("email").notNull(),
 });
 
-// Minimal projection of crm."Customer" — just enough to dedupe lead imports
-// against existing customers by phone (CRM's own import does the same
-// Lead+Customer phone check). The full Customer table lands in Phase 3c.
 export const crmCustomers = crmSchema.table("Customer", {
   id: text("id").primaryKey(),
   customerNumber: text("customerNumber").notNull(),
+  name: text("name").notNull(),
+  companyName: text("companyName"),
+  contactPerson: text("contactPerson"),
+  customerType: crmCustomerType("customerType").notNull(),
   phone: text("phone").notNull(),
+  whatsapp: text("whatsapp"),
+  altPhone: text("altPhone"),
+  email: text("email"),
+  state: text("state").notNull(),
+  district: text("district").notNull(),
+  pincode: text("pincode"),
+  address: text("address"),
+  gstNumber: text("gstNumber"),
+  panNumber: text("panNumber"),
+  creditLimit: numeric("creditLimit", { precision: 12, scale: 2 }),
+  outstandingAmount: numeric("outstandingAmount", { precision: 12, scale: 2 }).notNull(),
+  annualPurchase: numeric("annualPurchase", { precision: 12, scale: 2 }),
+  dealerTier: crmDealerTier("dealerTier"),
+  territoryAssigned: text("territoryAssigned"),
+  annualTargetValue: numeric("annualTargetValue", { precision: 12, scale: 2 }),
+  assignedToId: text("assignedToId"),
+  sourceLeadId: text("sourceLeadId"),
+  isActive: boolean("isActive").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  latitude: doublePrecision("latitude"),
+  longitude: doublePrecision("longitude"),
   deletedAt: timestamp("deletedAt", { mode: "string" }),
 });
 
