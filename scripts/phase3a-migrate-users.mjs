@@ -14,13 +14,14 @@
 // THE_MAP below is a deliberate, reviewed decision, not name-matching code —
 // ERP's `users` table has no email column, so automatic fuzzy matching on
 // name alone is exactly the kind of thing that quietly merges the wrong two
-// people. Three of five matched an existing ERP user with high confidence
-// (identical name, and for one, a matching session-known email); one
-// (Koushik) matches only on first name against a differently-spelled surname
-// ("Bhomick" in CRM vs "bhowmick" in ERP) and should be confirmed by a human
-// before this is ever run for real — merging also upgrades that person's
-// ERP role from supervisor to admin (expected per the roadmap's "CRM-origin
-// features are admin-only" decision, but still a real permission change).
+// people. All five are now confirmed: four matched an existing ERP user with
+// high confidence (identical name, and for one, a matching session-known
+// email) or were confirmed by the user directly despite a spelling
+// difference ("Bhomick" in CRM vs "bhowmick" in ERP, confirmed 2026-12-11 to
+// be the same person) — merging Koushik also upgrades that account's ERP
+// role from supervisor to admin (expected per the roadmap's "CRM-origin
+// features are admin-only" decision, now a confirmed, not just expected,
+// change for this specific person).
 import "dotenv/config";
 import { Client } from "pg";
 import { randomBytes, scrypt as scryptCb } from "node:crypto";
@@ -38,12 +39,9 @@ const THE_MAP = {
   hEs0kLgSXDOSCInzuCHG9qT3tKuobLwe: { action: "merge", erpUserId: 1 },
   // Sagnik Sinha Roy — exact name match, ERP user id 2.
   dV3Gj6PFYM2TfcjtWtShmzLrX2cyPcec: { action: "merge", erpUserId: 2 },
-  // Koushik Bhomick (CRM) vs "Koushik bhowmick" (ERP id 3) — NEEDS HUMAN
-  // CONFIRMATION, see file header. Left as "create" (safe default: a new
-  // account, not touching the existing supervisor one) until confirmed —
-  // change to {action:"merge", erpUserId:3} once a human has checked these
-  // are the same person.
-  "7aH3rYUZRdjOPGCYPxE2l4PiGvml4X7L": { action: "create" },
+  // Koushik Bhomick (CRM) / "Koushik bhowmick" (ERP id 3) — confirmed same
+  // person 2026-12-11. Merging upgrades this account from supervisor to admin.
+  "7aH3rYUZRdjOPGCYPxE2l4PiGvml4X7L": { action: "merge", erpUserId: 3 },
   // Suman Chowdhury — no existing ERP account.
   ADshTRJgow3ODjNRjo091zGt7F6pcrEs: { action: "create" },
   // Tamal Bhowmick — no existing ERP account.
