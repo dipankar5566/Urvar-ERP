@@ -1,9 +1,9 @@
 "use client";
 
 // Manual call-logging dialog, embeddable on both Lead and Customer detail
-// pages. Click-to-call via Plivo is a separate, not-yet-built increment
-// (see src/modules/calls/actions.ts) — this records a call the rep made
-// on their own phone, after the fact.
+// pages, for a call the rep made on their own phone and records after the
+// fact. Click-to-call via Plivo is CallButton (src/components/call-button.tsx),
+// rendered alongside this on both detail pages.
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";

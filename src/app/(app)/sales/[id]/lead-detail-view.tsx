@@ -20,6 +20,7 @@ import type { LeadDetail } from "@/modules/sales/queries";
 import { FieldVisitWidget } from "@/components/field-visit-widget";
 import type { FieldVisit } from "@/modules/field-visits/types";
 import { LogCallWidget } from "@/components/log-call-widget";
+import { CallButton } from "@/components/call-button";
 
 function money(v: string | null): string {
   return v === null ? "—" : fmtMoney(Number(v));
@@ -153,7 +154,10 @@ export function LeadDetailView({
           </div>
           <div>
             <h2 className="mb-2 font-medium">Calls</h2>
-            <LogCallWidget leadId={lead.id} />
+            <div className="flex gap-2">
+              <CallButton leadId={lead.id} name={lead.name} />
+              <LogCallWidget leadId={lead.id} />
+            </div>
           </div>
         </div>
       )}

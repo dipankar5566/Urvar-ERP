@@ -27,6 +27,7 @@ import type { Pin } from "../location-map";
 import { FieldVisitWidget } from "@/components/field-visit-widget";
 import type { FieldVisit } from "@/modules/field-visits/types";
 import { LogCallWidget } from "@/components/log-call-widget";
+import { CallButton } from "@/components/call-button";
 
 const LocationMap = dynamic(() => import("../location-map"), {
   ssr: false,
@@ -173,7 +174,10 @@ export function CustomerDetailView({
           </div>
           <div>
             <h2 className="mb-2 font-medium">Calls</h2>
-            <LogCallWidget customerId={customer.id} />
+            <div className="flex gap-2">
+              <CallButton customerId={customer.id} name={customer.name} />
+              <LogCallWidget customerId={customer.id} />
+            </div>
           </div>
         </div>
       )}

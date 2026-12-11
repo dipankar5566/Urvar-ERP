@@ -1,0 +1,91 @@
+// Ported from D:\urvar-crm\src\app\api\voice\plivo\answer\route.ts, adapted
+// to Drizzle against crmCalls/crmLeads/crmCustomers instead of Prisma. The
+// AI_ASSISTED addStream branch (voice-agent live transcription) is
+// deliberately omitted — Phase 5 (voice agent port) scope; ERP's crmCalls
+// doesn't even declare a callMode column (see db/crm-schema.ts comment).
+import { NextRequest, NextResponse } from "next/server";
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { crmCalls, crmLeads, crmCustomers } from "@/db/crm-schema";
+import { getPlivoQueryParams, getPlivoRequestUrl, isValidPlivoSignature, parsePlivoFormBody, plivo } from "@/lib/plivo";
+import { toE164 } from "@/lib/phone";
+
+function xml(response: ReturnType<typeof plivo.Response>) {
+  return new NextResponse(response.toXML(), {
+    headers: { "Content-Type": "text/xml" },
+  });
+}
+
+export async function POST(req: NextRequest) {
+  const formParams = await parsePlivoFormBody(req);
+  const url = getPlivoRequestUrl(req);
+  if (!isValidPlivoSignature(req, url, formParams)) {
+    return new NextResponse("Forbidden", { status: 403 });
+  }
+
+  // The Browser SDK's `client.call(dest, { "X-PH-CallId": callId })` arrives
+  // here as a query param (not the POST body) — confirmed against Plivo's
+  // pass-custom-headers docs. Merge query over body so it isn't missed.
+  const params = { ...formParams, ...getPlivoQueryParams(req) };
+  const callId = params["X-PH-CallId"];
+
+  const response = plivo.Response();
+
+  const call = callId
+    ? (
+        await db
+          .select({
+            id: crmCalls.id,
+            provider: crmCalls.provider,
+            providerCallSid: crmCalls.providerCallSid,
+            leadPhone: crmLeads.phone,
+            customerPhone: crmCustomers.phone,
+          })
+          .from(crmCalls)
+          .leftJoin(crmLeads, eq(crmCalls.leadId, crmLeads.id))
+          .leftJoin(crmCustomers, eq(crmCalls.customerId, crmCustomers.id))
+          .where(eq(crmCalls.id, callId))
+      )[0]
+    : null;
+  const phone = toE164(call?.leadPhone ?? call?.customerPhone ?? null);
+
+  // Single-use authorization: `callId` is an unguessable uuid generated
+  // server-side by `initiateCall` for a specific authorized user, and this
+  // check ensures it hasn't already been consumed by an earlier answer_url
+  // hit. Plivo's `From`/`Direction` fields for Endpoint-originated calls are
+  // not reliably documented, so we don't gate on them.
+  if (!call || call.provider !== "PLIVO" || call.providerCallSid || !phone) {
+    response.addSpeak("Sorry, this call could not be authorized. Goodbye.");
+    response.addHangup({});
+    return xml(response);
+  }
+
+  await db
+    .update(crmCalls)
+    .set({ providerCallSid: params.CallUUID || null, fromNumber: params.From || null, toNumber: phone })
+    .where(eq(crmCalls.id, call.id));
+
+  const origin = new URL(url).origin;
+  response.addSpeak("This call may be recorded for quality and training purposes.");
+  // Recording is a sibling element in Plivo XML, not nested under Dial.
+  // `startOnDialAnswer` means the real completion payload (actual RecordUrl/
+  // RecordingID/duration) arrives on `callbackUrl`, not `action` — `action`
+  // only ever gets the initial `RecordingDuration: "-1"` ping. Both must
+  // point here or the real recording data is silently dropped by Plivo.
+  response.addRecord({
+    action: `${origin}/api/voice/plivo/recording?callId=${call.id}`,
+    callbackUrl: `${origin}/api/voice/plivo/recording?callId=${call.id}`,
+    callbackMethod: "POST",
+    redirect: "false",
+    startOnDialAnswer: "true",
+    fileFormat: "mp3",
+  });
+  const dial = response.addDial({
+    callerId: process.env.PLIVO_CALLER_ID,
+    callbackUrl: `${origin}/api/voice/plivo/status?callId=${call.id}`,
+    callbackMethod: "POST",
+  });
+  dial.addNumber(phone, {});
+
+  return xml(response);
+}
