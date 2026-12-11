@@ -172,6 +172,11 @@ export const crmFollowUps = crmSchema.table("FollowUp", {
   status: crmFollowUpStatus("status").notNull(),
   notes: text("notes"),
   completedAt: timestamp("completedAt", { mode: "string" }),
+  // Fire-once guard for the Phase 3e reminder cron (reminder-cron.ts) —
+  // confirmed already present on the live crm."FollowUp" table (CRM's own
+  // reminder-cron already relies on it), just not previously declared here
+  // since nothing in ERP read/wrote it before this release.
+  reminderSentAt: timestamp("reminderSentAt", { mode: "string" }),
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
   updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
 });
@@ -188,6 +193,8 @@ export const crmTasks = crmSchema.table("Task", {
   priority: crmTaskPriority("priority").notNull(),
   status: crmTaskStatus("status").notNull(),
   completedAt: timestamp("completedAt", { mode: "string" }),
+  // Same fire-once guard as crmFollowUps.reminderSentAt above.
+  reminderSentAt: timestamp("reminderSentAt", { mode: "string" }),
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
   updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
 });
@@ -294,9 +301,9 @@ export const crmOrderItems = crmSchema.table("OrderItem", {
   lineNumber: integer("lineNumber").notNull(),
 });
 
-// Phase 3d. Photos attach via crm."File" (relatedFieldVisitId) — not ported
-// yet, lands with OCR document upload (same shared storage infra), so this
-// increment is GPS check-in/out only, no photos.
+// Phase 3d. Photos would attach via crm."File" (relatedFieldVisitId, now
+// declared below as crmFiles) but no upload UI writes that relation yet —
+// this increment is GPS check-in/out only, no photos.
 export const crmFieldVisits = crmSchema.table("FieldVisit", {
   id: text("id").primaryKey(),
   leadId: text("leadId"),
@@ -364,4 +371,32 @@ export const crmMessageLogs = crmSchema.table("MessageLog", {
   errorMessage: text("errorMessage"),
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
   deliveredAt: timestamp("deliveredAt", { mode: "string" }),
+});
+
+// Phase 3d. CRM's shared upload store — confirmed against the live DB
+// (0 rows; column/enum shapes match crm.File exactly). Only the two
+// relations ERP code actually writes (relatedLeadId, for a lead created
+// after the fact from an OCR'd document) are reachable from here yet; the
+// others (relatedCustomerId/relatedQuotationId/relatedPurchaseInvoiceId/
+// relatedFieldVisitId/relatedExpenseId) are declared because the live table
+// has NOT NULL-compatible nullable columns for them, but no ERP code sets
+// them — a File row this app writes always has every related*Id null
+// except relatedLeadId.
+export const crmFileCategory = crmSchema.enum("FileCategory", ["QUOTATION_PDF", "ATTACHMENT", "FIELD_VISIT_PHOTO"]);
+
+export const crmFiles = crmSchema.table("File", {
+  id: text("id").primaryKey(),
+  fileName: text("fileName").notNull(),
+  filePath: text("filePath").notNull(),
+  mimeType: text("mimeType").notNull(),
+  sizeBytes: integer("sizeBytes").notNull(),
+  category: crmFileCategory("category").notNull(),
+  relatedLeadId: text("relatedLeadId"),
+  relatedCustomerId: text("relatedCustomerId"),
+  relatedQuotationId: text("relatedQuotationId"),
+  relatedPurchaseInvoiceId: text("relatedPurchaseInvoiceId"),
+  relatedFieldVisitId: text("relatedFieldVisitId"),
+  relatedExpenseId: text("relatedExpenseId"),
+  uploadedById: text("uploadedById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
 });

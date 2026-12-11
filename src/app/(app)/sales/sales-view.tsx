@@ -28,6 +28,7 @@ import {
   markNotificationRead,
   markAllNotificationsRead,
   parseLeadImportFile,
+  parseLeadDocument,
   commitLeadImport,
   type LeadImportVerdict,
 } from "@/modules/sales/actions";
@@ -173,19 +174,29 @@ function verdictBadgeVariant(status: LeadImportVerdict["status"]): "default" | "
 // confirm. Mirrors CRM's own lead-import wizard, scoped down: column/value
 // mapping is auto-detected (parseLeadImportFile), not an interactive
 // remapping step — see the comment above parseLeadImportFile in actions.ts.
+// A second source tab (Scan a document, Phase 3d / Sarvam Vision OCR) feeds
+// the identical preview-and-confirm path — see parseLeadDocument and the
+// comment in src/lib/lead-document-extract.ts for why that works: OCR
+// produces one row shaped exactly like a spreadsheet row.
 function ImportLeadsDialog({ onImported }: { onImported: () => void }) {
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
   const [verdicts, setVerdicts] = useState<LeadImportVerdict[] | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [scannedFileId, setScannedFileId] = useState<string | null>(null);
+  const [pagesProcessed, setPagesProcessed] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const documentInputRef = useRef<HTMLInputElement>(null);
 
   const readyCount = verdicts?.filter((v) => v.status === "READY").length ?? 0;
 
   function reset() {
     setVerdicts(null);
     setParseError(null);
+    setScannedFileId(null);
+    setPagesProcessed(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
+    if (documentInputRef.current) documentInputRef.current.value = "";
   }
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -202,6 +213,25 @@ function ImportLeadsDialog({ onImported }: { onImported: () => void }) {
         return;
       }
       setVerdicts(result.verdicts);
+    });
+  }
+
+  function handleDocumentChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParseError(null);
+    startTransition(async () => {
+      const formData = new FormData();
+      formData.set("file", file);
+      const result = await parseLeadDocument(formData);
+      if (!result.ok) {
+        setParseError(result.error);
+        setVerdicts(null);
+        return;
+      }
+      setVerdicts(result.verdicts);
+      setScannedFileId(result.fileId);
+      setPagesProcessed(result.pagesProcessed);
     });
   }
 
@@ -235,19 +265,49 @@ function ImportLeadsDialog({ onImported }: { onImported: () => void }) {
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>Import Leads</DialogTitle>
-          <DialogDescription>Upload an XLSX or CSV file. Columns are matched automatically by header name.</DialogDescription>
+          <DialogDescription>
+            {scannedFileId
+              ? "Scanned document — review the extracted fields before confirming."
+              : "Upload an XLSX/CSV file, or scan a single enquiry form/photo."}
+          </DialogDescription>
         </DialogHeader>
 
         {!verdicts && (
-          <div className="flex flex-col gap-2">
-            <Input ref={fileInputRef} type="file" accept=".xlsx,.csv" onChange={handleFileChange} disabled={pending} />
-            {pending && <p className="text-sm text-muted-foreground">Reading file…</p>}
-            {parseError && <p className="text-sm text-destructive">{parseError}</p>}
-          </div>
+          <Tabs defaultValue="spreadsheet">
+            <TabsList>
+              <TabsTrigger value="spreadsheet">Spreadsheet</TabsTrigger>
+              <TabsTrigger value="document">Scan a document</TabsTrigger>
+            </TabsList>
+            <TabsContent value="spreadsheet">
+              <div className="flex flex-col gap-2 pt-2">
+                <Input ref={fileInputRef} type="file" accept=".xlsx,.csv" onChange={handleFileChange} disabled={pending} />
+                {pending && <p className="text-sm text-muted-foreground">Reading file…</p>}
+              </div>
+            </TabsContent>
+            <TabsContent value="document">
+              <div className="flex flex-col gap-2 pt-2">
+                <Input ref={documentInputRef} type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={handleDocumentChange} disabled={pending} />
+                <p className="text-xs text-muted-foreground">
+                  A photo or scan of a single enquiry form. Extraction can misread handwriting — review every field below before confirming.
+                </p>
+                {pending && <p className="text-sm text-muted-foreground">Reading document… this can take up to a minute.</p>}
+              </div>
+            </TabsContent>
+          </Tabs>
         )}
+        {!verdicts && parseError && <p className="text-sm text-destructive">{parseError}</p>}
 
         {verdicts && (
           <>
+            {scannedFileId && (
+              <p className="text-xs text-muted-foreground">
+                {pagesProcessed !== null && `${pagesProcessed} page${pagesProcessed === 1 ? "" : "s"} read. `}
+                <a href={`/api/documents/${scannedFileId}`} target="_blank" rel="noreferrer" className="underline">
+                  View the scanned document
+                </a>{" "}
+                to check against what was captured.
+              </p>
+            )}
             <div className="max-h-96 overflow-y-auto rounded border">
               <Table>
                 <TableHeader>

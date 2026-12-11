@@ -16,12 +16,16 @@ import {
   crmNotifications,
   crmLeads,
   crmCustomers,
+  crmFiles,
 } from "@/db/crm-schema";
 import { requireCapability } from "@/lib/session";
 import { atomic, writeAudit } from "@/lib/ledger";
 import { nextLeadNumber } from "@/lib/numbering";
 import { PIPELINE_STAGES, LEAD_SOURCES, CUSTOMER_TYPES, type LeadImportField } from "@/modules/sales/types";
 import type { ActionResult } from "@/modules/masters/actions";
+import { assertUploadAllowed, saveDocument, UploadRejected } from "@/lib/documents";
+import { extractLeadFromDocument, DOCUMENT_EXTRACT_FIELDS } from "@/lib/lead-document-extract";
+import { SarvamVisionError } from "@/lib/sarvam-vision";
 
 function fail(e: unknown): ActionResult {
   return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
@@ -661,5 +665,67 @@ export async function commitLeadImport(
     return { ok: true, createdCount, skippedCount: rows.length - createdCount };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Import failed" };
+  }
+}
+
+// ---------- Lead-document OCR (Sarvam Vision), Phase 3d ----------
+// Turns one photographed/scanned enquiry document into a single-row
+// candidate lead, riding the exact same dedupe/validation path as a
+// spreadsheet row (evaluateImportRows above) — see the rationale in
+// src/lib/lead-document-extract.ts. The row is never written on its own;
+// it goes through the same preview-then-commitLeadImport confirmation a
+// spreadsheet row does.
+const identityDocumentMapping: Partial<Record<LeadImportField, string>> = Object.fromEntries(DOCUMENT_EXTRACT_FIELDS.map((f) => [f, f]));
+
+export async function parseLeadDocument(
+  formData: FormData
+): Promise<{ ok: true; verdicts: LeadImportVerdict[]; fileId: string; pagesProcessed: number | null } | { ok: false; error: string }> {
+  try {
+    const user = await requireCrmIdentity();
+    const file = formData.get("file");
+    if (!(file instanceof File) || file.size === 0) return { ok: false, error: "No file uploaded" };
+
+    try {
+      assertUploadAllowed(file);
+    } catch (err) {
+      if (err instanceof UploadRejected) return { ok: false, error: err.message };
+      throw err;
+    }
+
+    let extracted: Awaited<ReturnType<typeof extractLeadFromDocument>>;
+    try {
+      extracted = await extractLeadFromDocument(file);
+    } catch (err) {
+      if (err instanceof SarvamVisionError) return { ok: false, error: err.message };
+      console.error("Lead document extraction failed", err);
+      return { ok: false, error: "Could not read that document. Try a clearer photo or a PDF." };
+    }
+
+    // Stored only after extraction succeeds, so a failed read doesn't leave
+    // an orphaned file on disk. relatedLeadId stays null — the lead doesn't
+    // exist yet; the rep still has to review and confirm the row below.
+    const fileId = randomUUID();
+    const filePath = await saveDocument(fileId, file.type, Buffer.from(await file.arrayBuffer()));
+    await db.insert(crmFiles).values({
+      id: fileId,
+      fileName: file.name,
+      filePath,
+      mimeType: file.type,
+      sizeBytes: file.size,
+      category: "ATTACHMENT",
+      relatedLeadId: null,
+      relatedCustomerId: null,
+      relatedQuotationId: null,
+      relatedPurchaseInvoiceId: null,
+      relatedFieldVisitId: null,
+      relatedExpenseId: null,
+      uploadedById: user.crmUserId,
+      createdAt: new Date().toISOString(),
+    });
+
+    const verdicts = await evaluateImportRows([extracted.row], identityDocumentMapping);
+    return { ok: true, verdicts, fileId, pagesProcessed: extracted.pagesProcessed };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not read that document" };
   }
 }
