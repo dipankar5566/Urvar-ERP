@@ -1,17 +1,36 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore, useTransition } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
+import type React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Bell, Search } from "lucide-react";
+import { Bell, Search, Upload } from "lucide-react";
 import { DndContext, useDraggable, useDroppable, type DragEndEvent } from "@dnd-kit/core";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { fmtMoney } from "@/lib/format";
-import { moveLeadStage, markNotificationRead, markAllNotificationsRead } from "@/modules/sales/actions";
+import {
+  moveLeadStage,
+  markNotificationRead,
+  markAllNotificationsRead,
+  parseLeadImportFile,
+  commitLeadImport,
+  type LeadImportVerdict,
+} from "@/modules/sales/actions";
 import { PIPELINE_STAGES, type Notification } from "@/modules/sales/types";
 import { STAGE_LABELS, LEAD_STATUS_LABELS, LEAD_STATUS_VARIANT } from "@/modules/sales/badges";
 import type { PipelineCard, LeadRow } from "@/modules/sales/queries";
@@ -144,6 +163,139 @@ function NotificationBell({ notifications, unreadCount }: { notifications: Notif
   );
 }
 
+function verdictBadgeVariant(status: LeadImportVerdict["status"]): "default" | "secondary" | "destructive" {
+  if (status === "READY") return "default";
+  if (status === "DUPLICATE") return "secondary";
+  return "destructive";
+}
+
+// Upload -> preview (per-row READY/DUPLICATE/MISSING_FIELD verdicts) ->
+// confirm. Mirrors CRM's own lead-import wizard, scoped down: column/value
+// mapping is auto-detected (parseLeadImportFile), not an interactive
+// remapping step — see the comment above parseLeadImportFile in actions.ts.
+function ImportLeadsDialog({ onImported }: { onImported: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [pending, startTransition] = useTransition();
+  const [verdicts, setVerdicts] = useState<LeadImportVerdict[] | null>(null);
+  const [parseError, setParseError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const readyCount = verdicts?.filter((v) => v.status === "READY").length ?? 0;
+
+  function reset() {
+    setVerdicts(null);
+    setParseError(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParseError(null);
+    startTransition(async () => {
+      const formData = new FormData();
+      formData.set("file", file);
+      const result = await parseLeadImportFile(formData);
+      if (!result.ok) {
+        setParseError(result.error);
+        setVerdicts(null);
+        return;
+      }
+      setVerdicts(result.verdicts);
+    });
+  }
+
+  function handleConfirm() {
+    const ready = verdicts?.filter((v): v is LeadImportVerdict & { status: "READY" } => v.status === "READY");
+    if (!ready || ready.length === 0) return;
+    startTransition(async () => {
+      const result = await commitLeadImport(ready.map((v) => v.data));
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success(`Imported ${result.createdCount} lead${result.createdCount === 1 ? "" : "s"}${result.skippedCount ? ` (${result.skippedCount} skipped)` : ""}`);
+      setOpen(false);
+      reset();
+      onImported();
+    });
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (!o) reset();
+      }}
+    >
+      <DialogTrigger render={<Button variant="outline" size="sm" />}>
+        <Upload className="mr-1 size-4" /> Import
+      </DialogTrigger>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Import Leads</DialogTitle>
+          <DialogDescription>Upload an XLSX or CSV file. Columns are matched automatically by header name.</DialogDescription>
+        </DialogHeader>
+
+        {!verdicts && (
+          <div className="flex flex-col gap-2">
+            <Input ref={fileInputRef} type="file" accept=".xlsx,.csv" onChange={handleFileChange} disabled={pending} />
+            {pending && <p className="text-sm text-muted-foreground">Reading file…</p>}
+            {parseError && <p className="text-sm text-destructive">{parseError}</p>}
+          </div>
+        )}
+
+        {verdicts && (
+          <>
+            <div className="max-h-96 overflow-y-auto rounded border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Phone</TableHead>
+                    <TableHead>Status</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {verdicts.map((v) => (
+                    <TableRow key={v.rowIndex}>
+                      <TableCell>{v.name || "—"}</TableCell>
+                      <TableCell>{v.phone || "—"}</TableCell>
+                      <TableCell>
+                        <Badge variant={verdictBadgeVariant(v.status)}>{v.status}</Badge>
+                        {v.status !== "READY" && <span className="ml-2 text-xs text-muted-foreground">{v.reason}</span>}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {readyCount} of {verdicts.length} row{verdicts.length === 1 ? "" : "s"} ready to import.
+            </p>
+          </>
+        )}
+
+        <DialogFooter>
+          {verdicts ? (
+            <>
+              <Button variant="outline" onClick={reset} disabled={pending}>
+                Choose a different file
+              </Button>
+              <Button onClick={handleConfirm} disabled={pending || readyCount === 0}>
+                Import {readyCount} lead{readyCount === 1 ? "" : "s"}
+              </Button>
+            </>
+          ) : (
+            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function SalesView(props: {
   board: PipelineCard[];
   leads: LeadRow[];
@@ -151,6 +303,7 @@ export function SalesView(props: {
   unreadCount: number;
   hasCrmIdentity: boolean;
 }) {
+  const router = useRouter();
   const [board, setBoard] = useState(props.board);
   const [search, setSearch] = useState("");
   const [, startTransition] = useTransition();
@@ -214,9 +367,12 @@ export function SalesView(props: {
         </TabsContent>
 
         <TabsContent value="leads">
-          <div className="mb-3 flex items-center gap-2">
-            <Search className="size-4 text-muted-foreground" />
-            <Input placeholder="Search name, phone or lead number" value={search} onChange={(e) => setSearch(e.target.value)} className="max-w-sm" />
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Search className="size-4 text-muted-foreground" />
+              <Input placeholder="Search name, phone or lead number" value={search} onChange={(e) => setSearch(e.target.value)} className="max-w-sm" />
+            </div>
+            {props.hasCrmIdentity && <ImportLeadsDialog onImported={() => router.refresh()} />}
           </div>
           <Table>
             <TableHeader>

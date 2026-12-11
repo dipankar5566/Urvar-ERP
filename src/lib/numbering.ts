@@ -86,6 +86,44 @@ export async function nextDocNumber(tx: DbOrTx, prefix: ErpPrefix, date = new Da
   return `${row.prefix}-${period}-${String(row.allocated).padStart(row.padding, "0")}`;
 }
 
+// CRM's own LD-/CUST-/QT-/ORD- numbering (D:\urvar-crm\src\lib\id-sequences.ts)
+// still runs on COUNT(*)+1 as of this writing — not yet migrated onto
+// DocumentSeries on the CRM side (see AGENTS.md's standing rules; tracked as
+// "not done yet" in the unification plan). The first time ERP mints an LD-
+// number it must not collide with CRM's own count-based numbers, so unlike
+// nextDocNumber (which always starts a fresh period at 1 — ERP's own
+// LOT/PO/etc. never had pre-existing numbers in a DocumentSeries row), the
+// LEAD series seeds its very first row from the highest LD- number crm.Lead
+// already has for that year, not from 1.
+async function seedLeadNumber(tx: DbOrTx, year: number): Promise<number> {
+  const pattern = `LD-${year}-%`;
+  const result = await tx.execute(sql`
+    SELECT COALESCE(MAX(SUBSTRING("leadNumber" FROM '[0-9]+$')::int), 0) AS "maxN"
+    FROM crm."Lead" WHERE "leadNumber" LIKE ${pattern}
+  `);
+  return Number((result.rows[0] as { maxN: number | string }).maxN);
+}
+
+export async function nextLeadNumber(tx: DbOrTx, date = new Date()): Promise<string> {
+  const year = date.getFullYear();
+  const company = await companyId(tx);
+
+  let row = await advance(tx, company, "LEAD", year);
+  if (!row) {
+    const seed = await seedLeadNumber(tx, year);
+    await tx.execute(sql`
+      INSERT INTO crm."DocumentSeries"
+        (id, "companyId", "documentType", "financialYear", prefix, padding, "nextNumber", "createdAt", "updatedAt")
+      VALUES (${randomUUID()}, ${company}, 'LEAD', ${year}, 'LD', 4, ${seed + 1}, NOW(), NOW())
+      ON CONFLICT ("companyId", "documentType", "financialYear") DO NOTHING
+    `);
+    row = await advance(tx, company, "LEAD", year);
+  }
+  if (!row) throw new Error(`Could not allocate a lead number for ${year}`);
+
+  return `${row.prefix}-${year}-${String(row.allocated).padStart(row.padding, "0")}`;
+}
+
 export async function nextBatchNumber(tx: DbOrTx, productCode: string, date = new Date()): Promise<string> {
   const day = yymmdd(date);
   const pattern = `UV-${productCode}-${day}-%`;

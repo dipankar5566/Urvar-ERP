@@ -57,6 +57,16 @@ export const crmUsers = crmSchema.table("User", {
   email: text("email").notNull(),
 });
 
+// Minimal projection of crm."Customer" — just enough to dedupe lead imports
+// against existing customers by phone (CRM's own import does the same
+// Lead+Customer phone check). The full Customer table lands in Phase 3c.
+export const crmCustomers = crmSchema.table("Customer", {
+  id: text("id").primaryKey(),
+  customerNumber: text("customerNumber").notNull(),
+  phone: text("phone").notNull(),
+  deletedAt: timestamp("deletedAt", { mode: "string" }),
+});
+
 export const crmLeads = crmSchema.table("Lead", {
   id: text("id").primaryKey(),
   leadNumber: text("leadNumber").notNull(),
