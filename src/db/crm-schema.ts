@@ -1,0 +1,165 @@
+// Read/write access to CRM's tables, which live in the `crm` Postgres schema
+// (unification roadmap Phase 2) and keep Prisma's quoted PascalCase table
+// names / camelCase columns — not this repo's snake_case convention — until
+// the Phase 6 rename (see AGENTS.md's standing rules). Prisma generates
+// cuid() ids and @updatedAt timestamps in the CRM app, not the database, so
+// any insert from ERP code must supply crypto.randomUUID() and set
+// updatedAt explicitly (see scripts/phase3a-*.mjs for the pattern already
+// used for crm."DocumentSeries").
+//
+// Deliberately a separate file from schema.ts (which stays "all of ERP's own
+// tables, single file" per the repo map) — this one is the ported-CRM-tables
+// file and will keep growing release over release as later phases port more
+// of D:\urvar-crm\prisma\schema.prisma. Only tables ERP code actually reads
+// or writes are declared here; this is not a full mirror of CRM's schema.
+//
+// Non-functional until the crm schema actually exists (Phase 2 live
+// cutover) — queries against these tables throw "schema crm does not exist"
+// until then.
+import { pgSchema, text, integer, boolean, timestamp, numeric, jsonb } from "drizzle-orm/pg-core";
+
+export const crmSchema = pgSchema("crm");
+
+export const crmLeadSource = crmSchema.enum("LeadSource", [
+  "WEBSITE", "META_ADS", "GOOGLE_ADS", "TRADE_SHOW", "REFERRAL", "DISTRIBUTOR",
+  "DIRECT_CALL", "WHATSAPP", "ORGANIC_SEARCH", "GOVERNMENT_TENDER", "OTHER",
+]);
+export const crmLeadStatus = crmSchema.enum("LeadStatus", [
+  "NEW", "CONTACTED", "INTERESTED", "FOLLOW_UP", "QUOTATION_SENT", "NEGOTIATION", "WON", "LOST",
+]);
+export const crmCustomerType = crmSchema.enum("CustomerType", [
+  "B2C_FARMER", "B2B_RETAILER", "B2B_DEALER", "B2B_DISTRIBUTOR", "AGRI_INPUT_SHOP",
+  "FPO_COOPERATIVE", "NGO", "GOVERNMENT", "CORPORATE_FARM", "PLANTATION",
+]);
+export const crmPipelineStage = crmSchema.enum("PipelineStage", [
+  "NEW_LEAD", "FIRST_CONTACT", "REQUIREMENT_GATHERING", "PRODUCT_DISCUSSION", "SAMPLE_SENT",
+  "QUOTATION_SENT", "NEGOTIATION", "ORDER_RECEIVED", "WON", "LOST",
+]);
+export const crmActivityType = crmSchema.enum("ActivityType", [
+  "NOTE", "STATUS_CHANGE", "STAGE_CHANGE", "CALL_LOGGED", "FOLLOWUP_LOGGED", "FOLLOWUP_COMPLETED",
+  "TASK_CREATED", "QUOTATION_CREATED", "QUOTATION_SENT", "LEAD_ASSIGNED", "LEAD_CONVERTED",
+  "FILE_ATTACHED", "EMAIL_SENT", "WHATSAPP_SENT",
+]);
+export const crmTaskPriority = crmSchema.enum("TaskPriority", ["LOW", "MEDIUM", "HIGH"]);
+export const crmFollowUpStatus = crmSchema.enum("FollowUpStatus", ["PENDING", "COMPLETED", "RESCHEDULED", "CANCELLED"]);
+export const crmTaskStatus = crmSchema.enum("TaskStatus", ["OPEN", "IN_PROGRESS", "DONE", "CANCELLED"]);
+export const crmNotificationType = crmSchema.enum("NotificationType", [
+  "FOLLOWUP_DUE", "LEAD_ASSIGNED", "QUOTATION_RESPONSE", "TASK_ASSIGNED", "TASK_DUE", "STAGE_CHANGE", "GENERAL",
+]);
+export const crmNotificationChannel = crmSchema.enum("NotificationChannel", ["IN_APP", "EMAIL", "WHATSAPP"]);
+
+// Minimal projection of crm."User" — just enough to show/attribute a name.
+// ERP's own `users.crm_user_id` (Phase 3a) is how an ERP login maps to a row
+// here; this table itself is still owned by CRM, not merged into ERP users.
+export const crmUsers = crmSchema.table("User", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull(),
+});
+
+export const crmLeads = crmSchema.table("Lead", {
+  id: text("id").primaryKey(),
+  leadNumber: text("leadNumber").notNull(),
+  name: text("name").notNull(),
+  companyName: text("companyName"),
+  contactPerson: text("contactPerson"),
+  phone: text("phone").notNull(),
+  whatsapp: text("whatsapp"),
+  altPhone: text("altPhone"),
+  email: text("email"),
+  state: text("state").notNull(),
+  district: text("district").notNull(),
+  pincode: text("pincode"),
+  address: text("address"),
+  source: crmLeadSource("source").notNull(),
+  status: crmLeadStatus("status").notNull(),
+  customerType: crmCustomerType("customerType").notNull(),
+  interestedProducts: text("interestedProducts"),
+  expectedQuantity: text("expectedQuantity"),
+  expectedMonthlyValue: numeric("expectedMonthlyValue", { precision: 12, scale: 2 }),
+  estimatedValue: numeric("estimatedValue", { precision: 12, scale: 2 }),
+  cropInterest: text("cropInterest"),
+  isGovernmentTender: boolean("isGovernmentTender").notNull(),
+  remarks: text("remarks"),
+  lostReason: text("lostReason"),
+  doNotCall: boolean("doNotCall").notNull(),
+  doNotCallReason: text("doNotCallReason"),
+  assignedToId: text("assignedToId"),
+  convertedAt: timestamp("convertedAt", { mode: "string" }),
+  deletedAt: timestamp("deletedAt", { mode: "string" }),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+export const crmPipelines = crmSchema.table("Pipeline", {
+  id: text("id").primaryKey(),
+  leadId: text("leadId").notNull().unique(),
+  stage: crmPipelineStage("stage").notNull(),
+  enteredStageAt: timestamp("enteredStageAt", { mode: "string" }).notNull(),
+  expectedCloseDate: timestamp("expectedCloseDate", { mode: "string" }),
+  probability: integer("probability"),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+export const crmPipelineStageHistory = crmSchema.table("PipelineStageHistory", {
+  id: text("id").primaryKey(),
+  pipelineId: text("pipelineId").notNull(),
+  fromStage: crmPipelineStage("fromStage"),
+  toStage: crmPipelineStage("toStage").notNull(),
+  movedById: text("movedById").notNull(),
+  movedAt: timestamp("movedAt", { mode: "string" }).notNull(),
+});
+
+export const crmLeadActivities = crmSchema.table("LeadActivity", {
+  id: text("id").primaryKey(),
+  leadId: text("leadId").notNull(),
+  type: crmActivityType("type").notNull(),
+  description: text("description").notNull(),
+  metadata: jsonb("metadata"),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+export const crmFollowUps = crmSchema.table("FollowUp", {
+  id: text("id").primaryKey(),
+  leadId: text("leadId"),
+  customerId: text("customerId"),
+  assignedToId: text("assignedToId").notNull(),
+  dueAt: timestamp("dueAt", { mode: "string" }).notNull(),
+  priority: crmTaskPriority("priority").notNull(),
+  status: crmFollowUpStatus("status").notNull(),
+  notes: text("notes"),
+  completedAt: timestamp("completedAt", { mode: "string" }),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+export const crmTasks = crmSchema.table("Task", {
+  id: text("id").primaryKey(),
+  title: text("title").notNull(),
+  description: text("description"),
+  assignedToId: text("assignedToId").notNull(),
+  assignedById: text("assignedById").notNull(),
+  relatedLeadId: text("relatedLeadId"),
+  relatedCustomerId: text("relatedCustomerId"),
+  dueAt: timestamp("dueAt", { mode: "string" }),
+  priority: crmTaskPriority("priority").notNull(),
+  status: crmTaskStatus("status").notNull(),
+  completedAt: timestamp("completedAt", { mode: "string" }),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+export const crmNotifications = crmSchema.table("Notification", {
+  id: text("id").primaryKey(),
+  userId: text("userId").notNull(),
+  type: crmNotificationType("type").notNull(),
+  channel: crmNotificationChannel("channel").notNull(),
+  title: text("title").notNull(),
+  body: text("body"),
+  relatedLeadId: text("relatedLeadId"),
+  relatedCustomerId: text("relatedCustomerId"),
+  isRead: boolean("isRead").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});

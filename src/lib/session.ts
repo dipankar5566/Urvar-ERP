@@ -17,6 +17,9 @@ export type SessionUser = {
   name: string;
   username: string;
   role: Role;
+  // Unification roadmap Phase 3a — set once this ERP login is mapped to a
+  // crm."User" row (scripts/phase3a-migrate-users.mjs); null until then.
+  crmUserId: string | null;
 };
 
 function sign(payload: string): string {
@@ -64,7 +67,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
 
   const user = (await db.select().from(users).where(eq(users.id, payload.uid)))[0];
   if (!user || !user.active) return null;
-  return { id: user.id, name: user.name, username: user.username, role: user.role };
+  return { id: user.id, name: user.name, username: user.username, role: user.role, crmUserId: user.crmUserId };
 }
 
 export async function requireUser(): Promise<SessionUser> {
