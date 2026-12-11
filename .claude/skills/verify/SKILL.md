@@ -358,3 +358,36 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
 - `release2-verify.mjs` / `release3-verify.mjs` need a fresh clone per run (they insert fixed
   document numbers). Stop the dev server before re-cloning, because `DROP DATABASE` fails while it
   holds connections.
+
+## Gotchas found verifying Phase 3e (reminder-cron)
+
+- **This machine's Postgres session timezone is `Asia/Calcutta` (+5:30), and every `crm.*`
+  timestamp column is `timestamp without time zone`.** Casting a tz-aware ISO string (one
+  with a trailing `Z` or offset) to that column type *drops the offset and keeps the literal
+  digits* — `'2026-12-11T16:17:00.000Z'::timestamp` becomes `2026-12-11 16:17:00`, not a
+  local-time conversion. This repo's own convention (confirmed in `modules/sales/actions.ts`,
+  which always writes `new Date(x).toISOString()` into these columns) is therefore to treat
+  the column as holding **literal UTC digits with no timezone marker** — the same thing
+  Prisma/CRM already does. A test fixture written with raw SQL `now() - interval 'N hours'`
+  instead silently stores *local* wall-clock digits (session tz applied when the `timestamptz`
+  from `now()` casts down to `timestamp`), which are ~5.5 hours ahead of the UTC digits the
+  app's own `new Date().toISOString()` comparisons expect — the fixture doesn't error, it just
+  silently fails to ever match (or matches when it shouldn't). Always generate fixture
+  timestamps in Node (`node -e "console.log(new Date(Date.now()-N).toISOString())"`) and pass
+  that literal string into the `UPDATE`/`INSERT`, never raw-SQL `now()` arithmetic, for any
+  `crm.*` table.
+- **An unordered `.limit(100)` sweep query over a real backlog returns an arbitrary 100, not
+  "the most relevant 100."** Verifying the stale-lead escalation found 337 real leads in the
+  live data already past the 72-hour admin threshold (CRM-era leads nobody ever called) — a
+  single deliberately-backdated test lead a few hours past threshold didn't appear among the
+  first run's 93 escalated leads at all, lost among the real backlog with no `ORDER BY` to
+  make selection deterministic. Fixed by adding `orderBy(asc(...))` (oldest-first) to every
+  capped sweep query in `reminder-cron.ts`. The lesson for *testing* such a query: don't assume
+  "a few hours past the threshold" makes a fixture row distinguishable — with a real backlog
+  spanning months, make it unambiguously extreme (e.g. `createdAt = '2020-01-01'`) so it's
+  guaranteed to sort first regardless of what else is in the clone.
+- Reminder-cron rows (`crm.FollowUp`/`crm.Task`/`crm.Quotation`/`crm.Lead`) can be exercised
+  directly without going through `next dev` at all: `DATABASE_URL=<scratch> npx tsx
+  <scratchpad-script importing runReminderSweep via a file:// URL>`. A relative import from a
+  scratchpad `.mts` file fails (`ERR_UNSUPPORTED_ESM_URL_SCHEME`) — use an explicit
+  `file:///D:/Urvar-ERP/src/lib/...` specifier instead of a bare Windows path.
