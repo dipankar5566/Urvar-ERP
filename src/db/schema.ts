@@ -82,6 +82,16 @@ export const vendors = pgTable("vendors", {
   address: text("address"),
   active: boolean("active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  // Unification roadmap Phase 4c: the merged supplier/vendor source of
+  // truth. `state` decides CGST+SGST vs IGST for a purchase invoice against
+  // this vendor (lib/accounting/purchase-invoicing.ts) — never guessed, so
+  // nullable until an accountant fills it in, same "unknown vs zero" rule as
+  // lots.rate. `code` is a short display code (mirrors crm.Supplier's own
+  // supplierCode); filled in by hand, left null for every pre-existing
+  // vendor rather than invented. See crm."Supplier".vendorId (crm-schema.ts)
+  // for the link the other direction.
+  state: text("state"),
+  code: text("code"),
 });
 
 export const formulas = pgTable("formulas", {

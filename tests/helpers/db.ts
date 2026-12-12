@@ -2,7 +2,8 @@
 import { randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 import { db, type Tx } from "@/db";
-import { crmUsers, crmLedgerAccounts, crmFinancialPeriods, crmTaxRates, crmCustomers, crmProducts, crmOrders, crmOrderItems } from "@/db/crm-schema";
+import { crmUsers, crmLedgerAccounts, crmFinancialPeriods, crmTaxRates, crmCustomers, crmProducts, crmOrders, crmOrderItems, crmSuppliers, crmPurchaseInvoices, crmPurchaseInvoiceItems } from "@/db/crm-schema";
+import { vendors } from "@/db/schema";
 import { money, type MoneyInput } from "@/lib/accounting/money";
 
 /**
@@ -189,4 +190,127 @@ export async function testOrderWithLine(
   });
 
   return { id: orderId, items: [{ id: itemId }] };
+}
+
+/**
+ * A throwaway crm.Supplier for Phase 4c tests (purchase-posting/payables/
+ * supplier-payments). `state` defaults to "West Bengal" (the company's own
+ * state, for intra-state tests) when omitted; pass `state: null` explicitly
+ * to leave the supplier WITHOUT a linked ERP vendor at all — purchase-
+ * invoicing.ts's postPurchaseInvoice() reads a vendor's state, not
+ * crm.Supplier.state directly (the Phase 4c merge), so no vendor link is
+ * exactly what reproduces "no state on file."
+ */
+export async function testSupplier(tx: Tx, opts: { userId: string; state?: string | null; gstNumber?: string | null } = { userId: "" }): Promise<{ id: string; gstNumber: string | null; vendorId: number | null }> {
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const gstNumber = opts.gstNumber ?? null;
+  const name = `Test Supplier ${id}`;
+
+  let vendorId: number | null = null;
+  const state = opts.state === undefined ? "West Bengal" : opts.state;
+  if (state !== null) {
+    const vendorRows = await tx.insert(vendors).values({ name, gstin: gstNumber, active: true, state }).returning({ id: vendors.id });
+    vendorId = vendorRows[0].id;
+  }
+
+  await tx.insert(crmSuppliers).values({
+    id,
+    supplierCode: `TEST-SUP-${id}`,
+    name,
+    contactPerson: null,
+    phone: null,
+    email: null,
+    gstNumber,
+    address: null,
+    state,
+    district: null,
+    isActive: true,
+    notes: null,
+    createdById: opts.userId,
+    createdAt: now,
+    updatedAt: now,
+    vendorId,
+  });
+
+  return { id, gstNumber, vendorId };
+}
+
+/**
+ * A purchase invoice, DRAFT by default and ready to post. Pass `items`
+ * (each with `quantity`/`unitPrice`, optionally `hsnCode`) to exercise
+ * postPurchaseInvoice's line-priced path; omit for the default single
+ * generic line with no hsnCode (the header-blended fallback path).
+ */
+export async function testPurchaseInvoice(
+  tx: Tx,
+  opts: {
+    userId: string;
+    supplierId: string;
+    invoiceDate?: Date;
+    subtotal?: MoneyInput;
+    taxAmount?: MoneyInput;
+    totalAmount?: MoneyInput;
+    invoiceNumber?: string;
+    items?: { productId?: string; quantity: MoneyInput; unitPrice: MoneyInput; hsnCode?: string }[];
+  }
+): Promise<{ id: string }> {
+  const id = randomUUID();
+  const now = new Date().toISOString();
+
+  const lineItems = (opts.items ?? [{ quantity: 10, unitPrice: 100 }]).map((item) => ({
+    id: randomUUID(),
+    invoiceId: id,
+    productId: item.productId ?? null,
+    description: "Test purchase line",
+    quantity: money(item.quantity).toFixed(2),
+    unitPrice: money(item.unitPrice).toFixed(2),
+    lineTotal: money(item.quantity).times(money(item.unitPrice)).toFixed(2),
+    hsnCode: item.hsnCode ?? null,
+    taxRatePercent: null,
+    taxableValue: null,
+    cgstAmount: null,
+    sgstAmount: null,
+    igstAmount: null,
+    cessAmount: null,
+  }));
+
+  const subtotal = opts.subtotal ?? money(lineItems.reduce((acc, l) => acc + Number(l.lineTotal), 0));
+  const taxAmount = opts.taxAmount ?? 50;
+  const totalAmount = opts.totalAmount ?? money(subtotal).plus(money(taxAmount));
+
+  await tx.insert(crmPurchaseInvoices).values({
+    id,
+    invoiceNumber: opts.invoiceNumber ?? `TEST-PINV-${id}`,
+    supplierId: opts.supplierId,
+    companyId: null,
+    invoiceDate: (opts.invoiceDate ?? new Date()).toISOString(),
+    subtotal: money(subtotal).toFixed(2),
+    taxAmount: money(taxAmount).toFixed(2),
+    totalAmount: money(totalAmount).toFixed(2),
+    isInterState: null,
+    cgstAmount: "0.00",
+    sgstAmount: "0.00",
+    igstAmount: "0.00",
+    cessAmount: "0.00",
+    supplierGstin: null,
+    placeOfSupply: null,
+    isReverseCharge: false,
+    itcEligibility: "INPUTS",
+    status: "DRAFT",
+    isOpeningItem: false,
+    postedEntryId: null,
+    postedAt: null,
+    cancelledAt: null,
+    notes: null,
+    createdById: opts.userId,
+    createdAt: now,
+    updatedAt: now,
+    purchaseOrderId: null,
+    lotId: null,
+  });
+
+  await tx.insert(crmPurchaseInvoiceItems).values(lineItems);
+
+  return { id };
 }

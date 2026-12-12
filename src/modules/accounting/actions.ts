@@ -22,6 +22,12 @@ import { TaxRateError } from "@/lib/accounting/tax";
 import { createInvoiceFromOrder, cancelInvoice, InvoicingError } from "@/lib/accounting/invoicing";
 import { recordReceipt, cancelReceipt, ReceiptError } from "@/lib/accounting/receipts";
 import { createCreditNote, cancelCreditNote, CreditNoteError } from "@/lib/accounting/credit-notes";
+import { createPurchaseInvoice, postPurchaseInvoice, cancelPurchaseInvoice, PurchaseInvoicingError } from "@/lib/accounting/purchase-invoicing";
+import { recordSupplierPayment, cancelSupplierPayment, SupplierPaymentError } from "@/lib/accounting/supplier-payments";
+import { assertUploadAllowed, saveDocument, UploadRejected } from "@/lib/documents";
+import { extractPurchaseInvoiceFromDocument, type ExtractedPurchaseInvoice } from "@/lib/purchase-invoice-extract";
+import { SarvamVisionError } from "@/lib/sarvam-vision";
+import { crmFiles } from "@/db/crm-schema";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
@@ -520,6 +526,217 @@ export async function cancelCreditNoteAction(input: z.infer<typeof cancelCreditN
     return { ok: true };
   } catch (e) {
     if (e instanceof CreditNoteError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+// ---------- Purchase invoicing & supplier payments (Phase 4c) ----------
+
+/** Reads a supplier invoice (OCR) and stores the file, recording nothing yet. */
+export async function extractPurchaseInvoiceAction(formData: FormData): Promise<{ ok: true; invoice: ExtractedPurchaseInvoice; fileId: string } | { ok: false; error: string }> {
+  try {
+    const user = await requireAccountingIdentity();
+    const file = formData.get("file");
+    if (!(file instanceof File) || file.size === 0) return { ok: false, error: "No file uploaded." };
+
+    try {
+      assertUploadAllowed(file);
+    } catch (e) {
+      if (e instanceof UploadRejected) return { ok: false, error: e.message };
+      throw e;
+    }
+
+    let extracted: ExtractedPurchaseInvoice;
+    try {
+      extracted = await extractPurchaseInvoiceFromDocument(file);
+    } catch (e) {
+      if (e instanceof SarvamVisionError) return { ok: false, error: e.message };
+      return { ok: false, error: "Could not read that invoice. Try a clearer scan or a PDF." };
+    }
+
+    // Kept even if the user abandons the form — an unattached file is
+    // unreachable through /api/documents, so it leaks nothing. Linked to
+    // the real invoice row (relatedPurchaseInvoiceId) once one is created.
+    const fileId = randomUUID();
+    const filePath = await saveDocument(fileId, file.type, Buffer.from(await file.arrayBuffer()));
+    const now = new Date().toISOString();
+    await db.insert(crmFiles).values({
+      id: fileId,
+      fileName: file.name,
+      filePath,
+      mimeType: file.type,
+      sizeBytes: file.size,
+      category: "ATTACHMENT",
+      relatedLeadId: null,
+      relatedCustomerId: null,
+      relatedQuotationId: null,
+      relatedPurchaseInvoiceId: null,
+      relatedFieldVisitId: null,
+      relatedExpenseId: null,
+      uploadedById: user.crmUserId,
+      createdAt: now,
+    });
+
+    return { ok: true, invoice: extracted, fileId };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
+  }
+}
+
+const purchaseInvoiceLineSchema = z.object({
+  description: z.string().min(1),
+  quantity: z.coerce.number().positive(),
+  unitPrice: z.coerce.number().min(0),
+  hsnCode: z.string().optional(),
+});
+
+const createPurchaseInvoiceSchema = z.object({
+  supplierName: z.string().min(1),
+  supplierGstin: z.string().optional(),
+  supplierPhone: z.string().optional(),
+  invoiceNumber: z.string().min(1),
+  invoiceDate: z.string().min(1),
+  subtotal: z.coerce.number().min(0),
+  taxAmount: z.coerce.number().min(0),
+  totalAmount: z.coerce.number().min(0),
+  lines: z.array(purchaseInvoiceLineSchema).min(1, "Add at least one line item."),
+  purchaseOrderId: z.coerce.number().int().positive().optional(),
+  lotId: z.coerce.number().int().positive().optional(),
+  itcEligibility: z.enum(["INPUTS", "CAPITAL_GOODS", "INPUT_SERVICES", "INELIGIBLE"]).optional(),
+  isReverseCharge: z.boolean().optional(),
+  notes: z.string().optional(),
+  fileId: z.string().optional(),
+});
+
+export async function createPurchaseInvoiceAction(input: z.infer<typeof createPurchaseInvoiceSchema>): Promise<{ ok: true; invoiceId: string } | { ok: false; error: string }> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = createPurchaseInvoiceSchema.parse(input);
+
+    const result = await createPurchaseInvoice({
+      supplierName: data.supplierName,
+      supplierGstin: data.supplierGstin || null,
+      supplierPhone: data.supplierPhone || null,
+      invoiceNumber: data.invoiceNumber,
+      invoiceDate: new Date(data.invoiceDate),
+      subtotal: data.subtotal,
+      taxAmount: data.taxAmount,
+      totalAmount: data.totalAmount,
+      lines: data.lines,
+      purchaseOrderId: data.purchaseOrderId,
+      lotId: data.lotId,
+      itcEligibility: data.itcEligibility,
+      isReverseCharge: data.isReverseCharge,
+      notes: data.notes || null,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+
+    if (data.fileId) {
+      await db.update(crmFiles).set({ relatedPurchaseInvoiceId: result.invoiceId }).where(eq(crmFiles.id, data.fileId));
+    }
+
+    revalidatePath("/accounting/purchase-invoices");
+    return { ok: true, invoiceId: result.invoiceId };
+  } catch (e) {
+    if (e instanceof PurchaseInvoicingError) return { ok: false, error: e.message };
+    return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
+  }
+}
+
+const postPurchaseInvoiceSchema = z.object({ invoiceId: z.string().min(1) });
+
+export async function postPurchaseInvoiceAction(input: z.infer<typeof postPurchaseInvoiceSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = postPurchaseInvoiceSchema.parse(input);
+    await postPurchaseInvoice({ invoiceId: data.invoiceId, postedById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/purchase-invoices");
+    revalidatePath(`/accounting/purchase-invoices/${data.invoiceId}`);
+    revalidatePath("/accounting/journal");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof PurchaseInvoicingError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const cancelPurchaseInvoiceSchema = z.object({
+  invoiceId: z.string().min(1),
+  reason: z.string().min(3, "Give a reason for the cancellation."),
+});
+
+export async function cancelPurchaseInvoiceAction(input: z.infer<typeof cancelPurchaseInvoiceSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelPurchaseInvoiceSchema.parse(input);
+    await cancelPurchaseInvoice({ invoiceId: data.invoiceId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/purchase-invoices");
+    revalidatePath(`/accounting/purchase-invoices/${data.invoiceId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof PurchaseInvoicingError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const supplierAllocationSchema = z.object({ invoiceId: z.string().min(1), amount: z.coerce.number().positive() });
+
+const recordSupplierPaymentSchema = z.object({
+  supplierId: z.string().min(1),
+  paymentDate: z.string().min(1),
+  amount: z.coerce.number().positive(),
+  method: z.enum(["CASH", "BANK_TRANSFER", "UPI", "CHEQUE", "CARD", "OTHER"]),
+  reference: z.string().optional(),
+  paymentAccountId: z.string().min(1),
+  allocations: z.array(supplierAllocationSchema).default([]),
+  notes: z.string().optional(),
+  tdsDeducted: z.coerce.number().min(0).optional(),
+});
+
+export async function recordSupplierPaymentAction(input: z.infer<typeof recordSupplierPaymentSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = recordSupplierPaymentSchema.parse(input);
+
+    await recordSupplierPayment({
+      supplierId: data.supplierId,
+      paymentDate: new Date(data.paymentDate),
+      amount: data.amount,
+      method: data.method,
+      reference: data.reference || null,
+      paymentAccountId: data.paymentAccountId,
+      allocations: data.allocations,
+      notes: data.notes || null,
+      tdsDeducted: data.tdsDeducted,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath("/accounting/supplier-payments");
+    revalidatePath("/accounting/purchase-invoices");
+    for (const a of data.allocations) revalidatePath(`/accounting/purchase-invoices/${a.invoiceId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof SupplierPaymentError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const cancelSupplierPaymentSchema = z.object({
+  paymentId: z.string().min(1),
+  reason: z.string().min(3, "Give a reason for the cancellation."),
+});
+
+export async function cancelSupplierPaymentAction(input: z.infer<typeof cancelSupplierPaymentSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelSupplierPaymentSchema.parse(input);
+    await cancelSupplierPayment({ paymentId: data.paymentId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/supplier-payments");
+    revalidatePath("/accounting/purchase-invoices");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof SupplierPaymentError) return { ok: false, error: e.message };
     return fail(e);
   }
 }

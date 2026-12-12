@@ -8,6 +8,7 @@ import {
   getAllPurchaseOrderLines,
   getRateHistory,
 } from "@/modules/procurement/queries";
+import { getPurchaseInvoicesByPO } from "@/modules/accounting/queries";
 import { ProcurementView } from "./procurement-view";
 
 export default async function ProcurementPage() {
@@ -16,6 +17,7 @@ export default async function ProcurementPage() {
   const purchaseOrders = await getPurchaseOrders();
   const lines = await getAllPurchaseOrderLines();
   const rateHistory = await getRateHistory();
+  const purchaseInvoices = await getPurchaseInvoicesByPO();
   const itemRows = (await db.select().from(items).orderBy(asc(items.name))).filter(
     (i) => i.category !== "finished_good" && i.active
   );
@@ -27,6 +29,7 @@ export default async function ProcurementPage() {
       purchaseOrders={purchaseOrders}
       lines={lines}
       rateHistory={rateHistory}
+      purchaseInvoices={purchaseInvoices}
       items={itemRows}
     />
   );

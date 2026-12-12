@@ -1,5 +1,5 @@
 // Phase 4a/4b (unification roadmap) — ledger core and sales-side read queries.
-import { and, count, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import { db } from "@/db";
 import {
   crmAccountMappings,
@@ -11,19 +11,25 @@ import {
   crmLedgerAccounts,
   crmOrderItems,
   crmOrders,
+  crmPurchaseInvoiceItems,
+  crmPurchaseInvoices,
   crmReceiptAllocations,
   crmReceipts,
   crmSalesInvoiceItems,
   crmSalesInvoices,
+  crmSuppliers,
+  crmSupplierPaymentAllocations,
+  crmSupplierPayments,
   crmTaxRates,
   crmUsers,
 } from "@/db/crm-schema";
-import { batchDispatches, batches } from "@/db/schema";
+import { batchDispatches, batches, lots, purchaseOrders, vendors } from "@/db/schema";
 import { validateAccountMappings } from "@/lib/accounting/account-map";
 import { requireCompany } from "@/lib/accounting/company";
 import { financialYearOf } from "@/lib/accounting/fiscal";
 import { profitAndLoss } from "@/lib/accounting/financial-reports";
 import { outstandingOnInvoice } from "@/lib/accounting/receipts";
+import { outstandingOnPurchaseInvoice } from "@/lib/accounting/supplier-payments";
 import { money, toAmountString } from "@/lib/accounting/money";
 
 export async function getChartOfAccounts() {
@@ -174,9 +180,7 @@ export async function getPostableAccounts() {
     .orderBy(crmLedgerAccounts.code);
 }
 
-/** Customers for the AR_TRADE party-linkage dropdown on a manual entry.
- * Suppliers are deferred to Phase 4c (vendors merge), so AP_TRADE has no
- * party dropdown yet — the posting service itself accepts either. */
+/** Customers for the AR_TRADE party-linkage dropdown on a manual entry. */
 export async function getCustomerPartyOptions() {
   return db.select({ id: crmCustomers.id, name: crmCustomers.name }).from(crmCustomers).orderBy(crmCustomers.name);
 }
@@ -376,4 +380,138 @@ export async function getCreditNotes(page: number) {
     db.select({ count: count() }).from(crmCreditNotes),
   ]);
   return { creditNotes: rows, total: totalRow[0]?.count ?? 0, pageSize: CREDIT_NOTE_PAGE_SIZE };
+}
+
+// ============================================================
+// PURCHASE INVOICING & SUPPLIER PAYMENTS (Phase 4c)
+// ============================================================
+
+/** Active ERP vendors for the purchase-invoice form's supplier picker. */
+export async function getVendorOptions() {
+  return db.select({ id: vendors.id, name: vendors.name, state: vendors.state, gstin: vendors.gstin }).from(vendors).where(eq(vendors.active, true)).orderBy(vendors.name);
+}
+
+const PURCHASE_INVOICE_PAGE_SIZE = 50;
+
+export async function getPurchaseInvoices(page: number) {
+  const offset = (Math.max(1, page) - 1) * PURCHASE_INVOICE_PAGE_SIZE;
+  const [rows, totalRow] = await Promise.all([
+    db
+      .select({
+        id: crmPurchaseInvoices.id,
+        invoiceNumber: crmPurchaseInvoices.invoiceNumber,
+        invoiceDate: crmPurchaseInvoices.invoiceDate,
+        status: crmPurchaseInvoices.status,
+        totalAmount: crmPurchaseInvoices.totalAmount,
+        supplierName: crmSuppliers.name,
+      })
+      .from(crmPurchaseInvoices)
+      .innerJoin(crmSuppliers, eq(crmSuppliers.id, crmPurchaseInvoices.supplierId))
+      .orderBy(desc(crmPurchaseInvoices.invoiceDate), desc(crmPurchaseInvoices.invoiceNumber))
+      .limit(PURCHASE_INVOICE_PAGE_SIZE)
+      .offset(offset),
+    db.select({ count: count() }).from(crmPurchaseInvoices),
+  ]);
+  return { invoices: rows, total: totalRow[0]?.count ?? 0, pageSize: PURCHASE_INVOICE_PAGE_SIZE };
+}
+
+/** One purchase invoice's full detail: items, supplier/vendor, payments allocated, and its linked PO/lot if any. */
+export async function getPurchaseInvoiceDetail(invoiceId: string) {
+  const rows = await db
+    .select({ invoice: crmPurchaseInvoices, supplierName: crmSuppliers.name, supplierCode: crmSuppliers.supplierCode, vendorId: crmSuppliers.vendorId })
+    .from(crmPurchaseInvoices)
+    .innerJoin(crmSuppliers, eq(crmSuppliers.id, crmPurchaseInvoices.supplierId))
+    .where(eq(crmPurchaseInvoices.id, invoiceId));
+  const row = rows[0];
+  if (!row) return null;
+
+  const items = await db.select().from(crmPurchaseInvoiceItems).where(eq(crmPurchaseInvoiceItems.invoiceId, invoiceId));
+
+  const allocations = await db
+    .select({ id: crmSupplierPaymentAllocations.id, amount: crmSupplierPaymentAllocations.amount, paymentNumber: crmSupplierPayments.paymentNumber, paymentDate: crmSupplierPayments.paymentDate, paymentStatus: crmSupplierPayments.status })
+    .from(crmSupplierPaymentAllocations)
+    .innerJoin(crmSupplierPayments, eq(crmSupplierPayments.id, crmSupplierPaymentAllocations.paymentId))
+    .where(eq(crmSupplierPaymentAllocations.invoiceId, invoiceId));
+
+  const poRows = row.invoice.purchaseOrderId ? await db.select({ id: purchaseOrders.id, poNo: purchaseOrders.poNo }).from(purchaseOrders).where(eq(purchaseOrders.id, row.invoice.purchaseOrderId)) : [];
+  const lotRows = row.invoice.lotId ? await db.select({ id: lots.id, lotNo: lots.lotNo }).from(lots).where(eq(lots.id, row.invoice.lotId)) : [];
+
+  const outstanding = row.invoice.status === "CANCELLED" || row.invoice.status === "DRAFT" ? money(0) : await outstandingOnPurchaseInvoice(invoiceId, db);
+
+  return {
+    invoice: row.invoice,
+    supplierName: row.supplierName,
+    supplierCode: row.supplierCode,
+    vendorId: row.vendorId,
+    items,
+    allocations,
+    purchaseOrder: poRows[0] ?? null,
+    lot: lotRows[0] ?? null,
+    outstanding: toAmountString(outstanding),
+  };
+}
+
+export type PurchaseInvoiceDetail = NonNullable<Awaited<ReturnType<typeof getPurchaseInvoiceDetail>>>;
+
+/** A supplier's open (unpaid or part-paid) purchase invoices, oldest first, with each one's real outstanding balance. */
+export async function getOpenPurchaseInvoicesForSupplier(supplierId: string) {
+  const rows = await db
+    .select({ id: crmPurchaseInvoices.id, invoiceNumber: crmPurchaseInvoices.invoiceNumber, invoiceDate: crmPurchaseInvoices.invoiceDate, totalAmount: crmPurchaseInvoices.totalAmount })
+    .from(crmPurchaseInvoices)
+    .where(and(eq(crmPurchaseInvoices.supplierId, supplierId), inArray(crmPurchaseInvoices.status, ["POSTED", "PARTIALLY_PAID"])))
+    .orderBy(crmPurchaseInvoices.invoiceDate);
+
+  const withOutstanding = await Promise.all(rows.map(async (r) => ({ id: r.id, invoiceNumber: r.invoiceNumber, invoiceDate: r.invoiceDate, outstanding: toAmountString(await outstandingOnPurchaseInvoice(r.id, db)) })));
+  return withOutstanding.filter((r) => Number(r.outstanding) > 0);
+}
+
+/** The crm.Supplier id linked to a vendor, if any — the Record Payment dialog resolves this before allocating. */
+export async function getSupplierIdForVendor(vendorId: number) {
+  const rows = await db.select({ id: crmSuppliers.id, name: crmSuppliers.name }).from(crmSuppliers).where(eq(crmSuppliers.vendorId, vendorId));
+  return rows[0] ?? null;
+}
+
+const SUPPLIER_PAYMENT_PAGE_SIZE = 50;
+
+export async function getSupplierPayments(page: number) {
+  const offset = (Math.max(1, page) - 1) * SUPPLIER_PAYMENT_PAGE_SIZE;
+  const [rows, totalRow] = await Promise.all([
+    db
+      .select({
+        id: crmSupplierPayments.id,
+        paymentNumber: crmSupplierPayments.paymentNumber,
+        paymentDate: crmSupplierPayments.paymentDate,
+        amount: crmSupplierPayments.amount,
+        method: crmSupplierPayments.method,
+        status: crmSupplierPayments.status,
+        supplierName: crmSuppliers.name,
+        paymentAccountCode: crmLedgerAccounts.code,
+        paymentAccountName: crmLedgerAccounts.name,
+      })
+      .from(crmSupplierPayments)
+      .innerJoin(crmSuppliers, eq(crmSuppliers.id, crmSupplierPayments.supplierId))
+      .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmSupplierPayments.paymentAccountId))
+      .orderBy(desc(crmSupplierPayments.paymentDate), desc(crmSupplierPayments.paymentNumber))
+      .limit(SUPPLIER_PAYMENT_PAGE_SIZE)
+      .offset(offset),
+    db.select({ count: count() }).from(crmSupplierPayments),
+  ]);
+  return { payments: rows, total: totalRow[0]?.count ?? 0, pageSize: SUPPLIER_PAYMENT_PAGE_SIZE };
+}
+
+/** Accounts a supplier payment may be paid from: Cash on Hand (1110) or any account under Bank Accounts (1120). Same set as getDepositAccountOptions. */
+export async function getPaymentAccountOptions() {
+  return getDepositAccountOptions();
+}
+
+/**
+ * Every purchase invoice that references a PO, for the Procurement module's
+ * read-only cross-link — fetched once and filtered per-PO client-side, the
+ * same pattern `getAllPurchaseOrderLines()` already uses for `lines`.
+ */
+export async function getPurchaseInvoicesByPO() {
+  return db
+    .select({ id: crmPurchaseInvoices.id, purchaseOrderId: crmPurchaseInvoices.purchaseOrderId, invoiceNumber: crmPurchaseInvoices.invoiceNumber, status: crmPurchaseInvoices.status, totalAmount: crmPurchaseInvoices.totalAmount })
+    .from(crmPurchaseInvoices)
+    .where(isNotNull(crmPurchaseInvoices.purchaseOrderId));
 }

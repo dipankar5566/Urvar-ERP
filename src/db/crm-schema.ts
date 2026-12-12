@@ -764,3 +764,157 @@ export const crmCreditNoteItems = crmSchema.table("CreditNoteItem", {
   lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
   lineNumber: integer("lineNumber").notNull(),
 });
+
+// ============================================================
+// PURCHASE INVOICING, SUPPLIER PAYMENTS & THE VENDOR MERGE
+// (unification roadmap Phase 4c)
+//
+// crm."Supplier"/"PurchaseInvoice"/"PurchaseInvoiceItem"/"SupplierPayment"/
+// "SupplierPaymentAllocation" are LIVE tables, moved over by the Phase 2
+// cutover, and still actively read/written by CRM's own separate running
+// app (CRM is only retired in Phase 6) — every column below is transcribed
+// 1:1 from how they exist live (confirmed via direct introspection,
+// 2026-12-12: 1 real Supplier "Mahashakti Vermicompost", 1 real
+// PurchaseInvoice — a Vyapar-migration opening balance, already POSTED,
+// with a real JournalLine whose partyId is this Supplier's own id — 1
+// PurchaseInvoiceItem, 0 SupplierPayment/Allocation rows). NEVER rename,
+// remove or repurpose an existing column on any of these five tables.
+//
+// The one new column on crm."Supplier" (vendorId) and the two new columns
+// on crm."PurchaseInvoice" (purchaseOrderId, lotId) are purely additive,
+// the exact same precedent as crm."Product".productId in the Phase 3a
+// section above — CRM's own Prisma client never declares them, so it is
+// unaffected. See migrations/0006_phase4c_vendor_supplier_link.sql.
+// ============================================================
+
+export const crmPurchaseInvoiceStatus = crmSchema.enum("PurchaseInvoiceStatus", [
+  "DRAFT", "POSTED", "PARTIALLY_PAID", "PAID", "CANCELLED",
+]);
+export const crmItcEligibility = crmSchema.enum("ItcEligibility", [
+  "INPUTS", "CAPITAL_GOODS", "INPUT_SERVICES", "INELIGIBLE",
+]);
+
+// CRM's own supplier record. `vendorId` is the Phase 4c merge link — null
+// for any CRM supplier not yet matched to an ERP vendor (none, after
+// scripts/phase4c-link-suppliers.mjs runs for the one real row that exists
+// today, but future suppliers created by hand in CRM's own app would start
+// unlinked same as a pre-Phase-3a crm.Product once did).
+export const crmSuppliers = crmSchema.table("Supplier", {
+  id: text("id").primaryKey(),
+  supplierCode: text("supplierCode").notNull(),
+  name: text("name").notNull(),
+  contactPerson: text("contactPerson"),
+  phone: text("phone"),
+  email: text("email"),
+  gstNumber: text("gstNumber"),
+  address: text("address"),
+  state: text("state"),
+  district: text("district"),
+  isActive: boolean("isActive").notNull(),
+  notes: text("notes"),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  vendorId: integer("vendorId"),
+});
+
+// A supplier's own invoice number (unique per supplier, not globally — two
+// suppliers may both issue "INV-001"), captured first as DRAFT (often from
+// an OCR'd photograph — a misread total must not reach the books
+// unreviewed) and posted explicitly via purchase-invoicing.ts's
+// postPurchaseInvoice(). subtotal/taxAmount/totalAmount are the
+// header-level figures OCR/intake captures; when every PurchaseInvoiceItem
+// has an hsnCode, posting re-derives them line-by-line instead (the same
+// "lines are the source of truth" rule the sales side follows) — see
+// purchase-invoicing.ts's dual posting path. purchaseOrderId/lotId
+// (Phase 4c additions) are this invoice's optional link to the ERP
+// Procurement PO / goods-receipt (a `lots` row) that produced it.
+export const crmPurchaseInvoices = crmSchema.table("PurchaseInvoice", {
+  id: text("id").primaryKey(),
+  invoiceNumber: text("invoiceNumber").notNull(),
+  supplierId: text("supplierId").notNull(),
+  companyId: text("companyId"),
+  invoiceDate: timestamp("invoiceDate", { mode: "string" }).notNull(),
+  subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
+  taxAmount: numeric("taxAmount", { precision: 14, scale: 2 }).notNull(),
+  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
+  isInterState: boolean("isInterState"),
+  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
+  supplierGstin: text("supplierGstin"),
+  placeOfSupply: text("placeOfSupply"),
+  isReverseCharge: boolean("isReverseCharge").notNull(),
+  itcEligibility: crmItcEligibility("itcEligibility").notNull(),
+  status: crmPurchaseInvoiceStatus("status").notNull(),
+  isOpeningItem: boolean("isOpeningItem").notNull(),
+  postedEntryId: text("postedEntryId"),
+  postedAt: timestamp("postedAt", { mode: "string" }),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  notes: text("notes"),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  purchaseOrderId: integer("purchaseOrderId"),
+  lotId: integer("lotId"),
+});
+
+// taxRatePercent/taxableValue/cgst/sgst/igst/cess are all nullable here
+// (unlike SalesInvoiceItem's NOT NULL equivalents): OCR intake never
+// extracts a per-line HSN/rate, so an item captured today has none of
+// these until — if ever — someone fills in an hsnCode and posting prices
+// it line-by-line. Null means "line tax unavailable," never a false zero.
+export const crmPurchaseInvoiceItems = crmSchema.table("PurchaseInvoiceItem", {
+  id: text("id").primaryKey(),
+  invoiceId: text("invoiceId").notNull(),
+  productId: text("productId"),
+  description: text("description").notNull(),
+  quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
+  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
+  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
+  hsnCode: text("hsnCode"),
+  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }),
+  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }),
+  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }),
+  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }),
+  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }),
+  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }),
+});
+
+// Mirrors crmReceipts exactly, direction reversed: money leaves a cash/bank
+// account, reduces AP_TRADE for what's allocated, and anything unallocated
+// becomes an advance in ADVANCE_TO_SUPPLIER. Same deliberate scope cut as
+// crmReceipts: CRM's cheque-hold/UNWITHDRAWN_CHEQUES workflow is Phase 4d
+// and not ported — CHEQUE stays a valid PaymentMethod value, payment-
+// account validation only accepts Cash on Hand or an account under Bank
+// Accounts.
+export const crmSupplierPayments = crmSchema.table("SupplierPayment", {
+  id: text("id").primaryKey(),
+  paymentNumber: text("paymentNumber").notNull(),
+  companyId: text("companyId").notNull(),
+  supplierId: text("supplierId").notNull(),
+  paymentDate: timestamp("paymentDate", { mode: "string" }).notNull(),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  method: crmPaymentMethod("method").notNull(),
+  reference: text("reference"),
+  paymentAccountId: text("paymentAccountId").notNull(),
+  status: crmReceiptStatus("status").notNull(),
+  notes: text("notes"),
+  postedEntryId: text("postedEntryId"),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  tdsDeducted: numeric("tdsDeducted", { precision: 14, scale: 2 }).notNull(),
+});
+
+// Unique per (paymentId, invoiceId) pair — enforced in code
+// (recordSupplierPayment), not a DB constraint, same as crmReceiptAllocations.
+export const crmSupplierPaymentAllocations = crmSchema.table("SupplierPaymentAllocation", {
+  id: text("id").primaryKey(),
+  paymentId: text("paymentId").notNull(),
+  invoiceId: text("invoiceId").notNull(),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});

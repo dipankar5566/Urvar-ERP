@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCan } from "@/components/permissions";
 import { useState, useTransition } from "react";
 import { Plus, Trash2, Eye } from "lucide-react";
@@ -43,8 +44,11 @@ import type { SessionUser } from "@/lib/session";
 import { fmtDateTime } from "@/lib/dates";
 import { fmtQty, fmtMoney } from "@/lib/format";
 import { PO_STATUS_VARIANT } from "@/modules/procurement/badges";
+import { INVOICE_STATUS_VARIANT } from "@/modules/accounting/badges";
+import { formatInr } from "@/lib/accounting/money";
 
 type LineDraft = { itemId: number; qty: number; uom: string; rate: number };
+type PurchaseInvoiceByPO = { id: string; purchaseOrderId: number | null; invoiceNumber: string; status: string; totalAmount: string };
 
 export function ProcurementView({
   user,
@@ -52,6 +56,7 @@ export function ProcurementView({
   purchaseOrders,
   lines,
   rateHistory,
+  purchaseInvoices,
   items,
 }: {
   user: SessionUser;
@@ -59,6 +64,7 @@ export function ProcurementView({
   purchaseOrders: PurchaseOrderRow[];
   lines: PurchaseOrderLineRow[];
   rateHistory: RateHistoryRow[];
+  purchaseInvoices: PurchaseInvoiceByPO[];
   items: Item[];
 }) {
   const canBuy = useCan("purchasing");
@@ -131,6 +137,7 @@ export function ProcurementView({
                     vendors={vendors}
                     items={items}
                     rateHistory={rateHistory}
+                    purchaseInvoices={purchaseInvoices.filter((pi) => pi.purchaseOrderId === po.id)}
                     isAdmin={user.role === "admin"}
                     trigger={
                       <Button variant="ghost" size="icon-sm" aria-label="View">
@@ -343,6 +350,7 @@ function PODetailDialog({
   vendors,
   items,
   rateHistory,
+  purchaseInvoices,
   isAdmin,
   trigger,
 }: {
@@ -351,6 +359,7 @@ function PODetailDialog({
   vendors: Vendor[];
   items: Item[];
   rateHistory: RateHistoryRow[];
+  purchaseInvoices: PurchaseInvoiceByPO[];
   isAdmin: boolean;
   trigger: React.ReactNode;
 }) {
@@ -436,6 +445,25 @@ function PODetailDialog({
                 </TableBody>
               </Table>
             </div>
+
+            {purchaseInvoices.length > 0 && (
+              <div>
+                <div className="mb-1 text-xs text-muted-foreground">Purchase Invoices</div>
+                <div className="space-y-1">
+                  {purchaseInvoices.map((pi) => (
+                    <Link
+                      key={pi.id}
+                      href={`/accounting/purchase-invoices/${pi.id}`}
+                      className="flex items-center justify-between rounded-md border px-3 py-2 text-sm hover:bg-muted/50"
+                    >
+                      <span className="font-mono">{pi.invoiceNumber}</span>
+                      <Badge variant={INVOICE_STATUS_VARIANT[pi.status] ?? "secondary"}>{pi.status.replaceAll("_", " ")}</Badge>
+                      <span className="tabular-nums">{formatInr(pi.totalAmount)}</span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <DialogFooter className="flex-wrap gap-2 sm:justify-between">
               <div className="flex flex-wrap gap-2">
