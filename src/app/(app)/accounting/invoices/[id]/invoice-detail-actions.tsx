@@ -84,9 +84,7 @@ export function CreateCreditNoteDialog({ invoiceId }: { invoiceId: string }) {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button size="sm" variant="outline" />} nativeButton={false}>
-        Create Credit Note
-      </DialogTrigger>
+      <DialogTrigger render={<Button size="sm" variant="outline" />}>Create Credit Note</DialogTrigger>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>Create Credit Note</DialogTitle>
@@ -189,9 +187,7 @@ export function RecordReceiptDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button size="sm" />} nativeButton={false}>
-        Record Receipt
-      </DialogTrigger>
+      <DialogTrigger render={<Button size="sm" />}>Record Receipt</DialogTrigger>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Record Receipt</DialogTitle>

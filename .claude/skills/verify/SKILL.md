@@ -436,3 +436,58 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   live row is named "Petty Cash") — `renameLedgerAccount()`'s own docstring says names may be
   edited, and this is a real example, not a test artifact. Don't assert on an account's name
   matching the seed file; assert on its `code`, which is the stable identity.
+
+## Gotchas found verifying Phase 4b (sales invoicing, receipts, credit notes)
+
+- **Production's `users` table does not actually have `crm_user_id` yet.** Migration
+  `0004_phase3a_user_identity.sql` and `scripts/phase3a-migrate-users.mjs` were built and
+  verified in Phase 3a's rehearsal, but — confirmed by cloning live `urvar_erp_dev` directly
+  with `pg_dump`/`pg_restore` — the live database never actually had either applied. Any scratch
+  clone taken this way needs both re-applied by hand before anything that calls
+  `requireAccountingIdentity()` (every Phase 4b Server Action) can work, because that function
+  throws if `user.crmUserId` is null. Apply `0004` by splitting on `--> statement-breakpoint` and
+  executing directly (per AGENTS.md's standing migration-application rule), then run
+  `scripts/phase3a-migrate-users.mjs` with `DATABASE_URL` overridden to the scratch DB's
+  connection string (never edit `.env` — dotenv won't override an already-set env var, so
+  `DATABASE_URL=<scratch> node scripts/phase3a-migrate-users.mjs` is enough). This is the same
+  family of lesson as the `crm."Product".productId` bug found porting the Phase 4b test suite:
+  a script being written and rehearsed is not evidence it was ever run against production —
+  check by querying the live schema directly, don't infer from a commit message or a roadmap
+  phase being marked "done."
+  Separately, `crm_user_id` is `UNIQUE` on `users` — don't try to invent a brand-new throwaway
+  admin row for a verify script; it needs a crm.User id nothing else already claims. Simpler and
+  safer: reuse one of the five already-migrated admin accounts and just overwrite its
+  `password_hash` in the scratch clone to a known test password.
+- **A mutation-heavy verify run needs a disposable clone, not the persistent `urvar_erp_test`
+  fixture.** `phase4a-accounting-verify.mjs` was deliberately read-only specifically so it could
+  reuse that standing fixture DB; the moment a verify script actually submits a form (this one
+  creates invoices, records receipts, posts and cancels credit notes), it needs its own
+  throwaway clone (`urvar_erp_verify_phase4b` here) that gets dropped afterward — don't let a
+  mutating script anywhere near the shared fixture.
+- **`batches` is genuinely empty in production right now** (confirmed: 0 rows) — there's no real
+  batch history to attach a `batch_dispatches` fixture row to for testing the invoice page's
+  loose text-match link. Building one from scratch means the *whole* FK chain: `batches.orderId`
+  is a FK to `production_orders` (a completely different "order" from the CRM sales order this
+  invoice came from — same word, two unrelated tables), which itself needs `product_id`,
+  `formula_id`, `template_id`, `warehouse_id`, `supervisor_id`, all NOT NULL. The masters tables
+  those point to (`products`, `formulas`, `workflow_templates`, `warehouses`) ARE seeded even
+  with zero production history, so build the chain from whatever already exists there rather
+  than trying to insert new masters rows too.
+- **`DialogTrigger render={<Button .../>}` should NOT also get `nativeButton={false}`.** Every
+  existing hand-built dialog in this repo that sets `nativeButton={false}` wraps a genuinely
+  non-native render target — `<span>{trigger}</span>` (`PODialog`, `FormulaDialog`,
+  `WorkflowDialog`, `FormDialog`) or an `<a>`/`<Link>` (export buttons, `journal/new`'s link-
+  button) — because `Button` itself (`src/components/ui/button.tsx`) already renders a real
+  `<button>` via Base UI's `ButtonPrimitive` when given no `render` prop of its own. Two Phase 4b
+  dialogs (`CreateCreditNoteDialog`/`RecordReceiptDialog` in
+  `accounting/invoices/[id]/invoice-detail-actions.tsx`) passed `<Button/>` straight into
+  `DialogTrigger`'s `render` *and* claimed `nativeButton={false}` — Base UI logs "A component
+  that acts as a button expected a non-&lt;button&gt; because the `nativeButton` prop is false.
+  Rendering a &lt;button&gt;" on every page load, a real bug this verify run's console-error
+  check caught (AGENTS.md: fail any run on a console message mentioning "Base UI"). Fix: drop
+  `nativeButton={false}` entirely when the render target is already a native `Button` — it's
+  only needed when swapping in something that isn't.
+- **`next dev -p <port>` with `NEXT_DIST_DIR` rewrites `tsconfig.json` on first boot, every
+  time** (not just once per project) — `git checkout -- tsconfig.json` after every scratch
+  verify run, same as the existing Postgres-era note above says, just worth repeating since it's
+  easy to forget mid-cleanup and commit the rewritten version by accident.
