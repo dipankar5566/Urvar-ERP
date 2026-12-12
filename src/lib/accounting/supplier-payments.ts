@@ -1,15 +1,18 @@
 // Ported from D:\urvar-crm\src\lib\accounting\supplier-payments.ts, adapted
-// to Drizzle (unification roadmap Phase 4c). One deliberate scope cut,
-// identical to receipts.ts's: CRM's cheque-hold/UNWITHDRAWN_CHEQUES
-// workflow (cheques.ts) is Phase 4d scope and not ported. CHEQUE stays a
-// valid PaymentMethod value; payment-account validation here only accepts
-// Cash on Hand (1110) or an account under Bank Accounts (1120).
+// to Drizzle (unification roadmap Phase 4c). CRM's cheque-hold/
+// UNWITHDRAWN_CHEQUES workflow (cheques.ts) is now implemented (Phase 4d),
+// identical to receipts.ts's retrofit: paymentAccountId may be the
+// UNWITHDRAWN_CHEQUES holding account, and a crm.Cheque row opens only
+// when that is paired with method CHEQUE — a cheque issued straight from a
+// real bank account opens no Cheque row at all.
 import { randomUUID } from "crypto";
 import { and, eq } from "drizzle-orm";
 import { atomic, writeAudit } from "@/lib/ledger";
 import type { DbOrTx, Tx } from "@/db";
 import { crmLedgerAccounts, crmPurchaseInvoices, crmSuppliers, crmSupplierPaymentAllocations, crmSupplierPayments } from "@/db/crm-schema";
 import { postJournalEntry, reverseJournalEntry, type PostingLine } from "./posting";
+import { openChequeForSupplierPayment, releaseChequeForCancellation, ChequeError } from "./cheques";
+import { loadAccountMap, requireAccount } from "./account-map";
 import { requireCompany } from "./company";
 import { financialYearOf } from "./fiscal";
 import { allocateDocumentNumber, DOCUMENT_TYPES } from "./numbering";
@@ -106,20 +109,34 @@ export async function recordSupplierPayment(input: RecordSupplierPaymentInput, e
     const tdsDeducted = round(input.tdsDeducted ?? 0);
     if (isNegative(tdsDeducted)) throw new SupplierPaymentError("TDS deducted cannot be negative.");
 
-    // postJournalEntry only checks that an account is active and postable,
-    // not what kind it is — the same gap recordReceipt() closes. Without
-    // this, a crafted paymentAccountId could debit a customer receipt's
-    // deposit logic in reverse onto an expense or income account.
-    const sourceRows = await tx.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, parentId: crmLedgerAccounts.parentId }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, input.paymentAccountId));
-    const source = sourceRows[0];
-    if (!source) throw new SupplierPaymentError("Payment account not found.");
-    let parentCode: string | null = null;
-    if (source.parentId) {
-      const parentRows = await tx.select({ code: crmLedgerAccounts.code }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, source.parentId));
-      parentCode = parentRows[0]?.code ?? null;
+    // A cheque not yet withdrawn can be held in UNWITHDRAWN_CHEQUES — that
+    // holding account is a valid paymentAccountId ONLY for a CHEQUE
+    // payment; a cheque issued straight from a real bank account opens no
+    // Cheque row at all, exactly as if it were cash.
+    const accountMap = await loadAccountMap(tx);
+    const unwithdrawnChequesId = requireAccount(accountMap, "UNWITHDRAWN_CHEQUES");
+    const isHeldAsCheque = input.paymentAccountId === unwithdrawnChequesId;
+    if (isHeldAsCheque && input.method !== "CHEQUE") {
+      throw new SupplierPaymentError("Only a cheque payment may be held in Unwithdrawn Cheques.");
     }
-    if (source.code !== "1110" && parentCode !== "1120") {
-      throw new SupplierPaymentError("A supplier must be paid from Cash on Hand or a bank account.");
+
+    if (!isHeldAsCheque) {
+      // postJournalEntry only checks that an account is active and
+      // postable, not what kind it is — the same gap recordReceipt()
+      // closes. Without this, a crafted paymentAccountId could debit a
+      // customer receipt's deposit logic in reverse onto an expense or
+      // income account.
+      const sourceRows = await tx.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, parentId: crmLedgerAccounts.parentId }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, input.paymentAccountId));
+      const source = sourceRows[0];
+      if (!source) throw new SupplierPaymentError("Payment account not found.");
+      let parentCode: string | null = null;
+      if (source.parentId) {
+        const parentRows = await tx.select({ code: crmLedgerAccounts.code }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, source.parentId));
+        parentCode = parentRows[0]?.code ?? null;
+      }
+      if (source.code !== "1110" && parentCode !== "1120") {
+        throw new SupplierPaymentError("A supplier must be paid from Cash on Hand or a bank account.");
+      }
     }
 
     const allocationInputs = input.allocations ?? [];
@@ -215,6 +232,10 @@ export async function recordSupplierPayment(input: RecordSupplierPaymentInput, e
 
     await tx.update(crmSupplierPayments).set({ postedEntryId: posted.entryId }).where(eq(crmSupplierPayments.id, paymentId));
 
+    if (isHeldAsCheque) {
+      await openChequeForSupplierPayment(tx, { supplierPaymentId: paymentId, amount, chequeDate: input.paymentDate, chequeNumber: input.reference ?? null });
+    }
+
     for (const a of allocationRows) {
       await refreshPurchaseInvoiceStatus(tx, a.invoiceId);
     }
@@ -258,6 +279,12 @@ export async function cancelSupplierPayment(input: CancelSupplierPaymentInput, e
     if (!payment.postedEntryId) throw new SupplierPaymentError("This payment was never posted.");
 
     const allocations = await tx.select({ invoiceId: crmSupplierPaymentAllocations.invoiceId }).from(crmSupplierPaymentAllocations).where(eq(crmSupplierPaymentAllocations.paymentId, payment.id));
+
+    try {
+      await releaseChequeForCancellation(tx, { supplierPaymentId: payment.id });
+    } catch (e) {
+      throw e instanceof ChequeError ? new SupplierPaymentError(e.message) : e;
+    }
 
     await reverseJournalEntry({ entryId: payment.postedEntryId, reason: input.reason, postedById: input.cancelledById, actorId: input.actorId }, tx);
 

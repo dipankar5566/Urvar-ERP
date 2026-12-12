@@ -3,14 +3,21 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, ne } from "drizzle-or
 import { db } from "@/db";
 import {
   crmAccountMappings,
+  crmBankAccounts,
+  crmCashBankTransactions,
+  crmCheques,
   crmCreditNotes,
   crmCustomers,
+  crmExpenseItems,
+  crmExpenses,
   crmFinancialPeriods,
   crmJournalEntries,
   crmJournalLines,
   crmLedgerAccounts,
   crmOrderItems,
   crmOrders,
+  crmOtherIncome,
+  crmOtherIncomeItems,
   crmPurchaseInvoiceItems,
   crmPurchaseInvoices,
   crmReceiptAllocations,
@@ -545,4 +552,170 @@ export async function getLinkableLots() {
     .from(lots)
     .where(isNull(lots.voidedAt))
     .orderBy(desc(lots.id));
+}
+
+// ============================================================
+// EXPENSES, OTHER INCOME, BANK ACCOUNTS & CHEQUES (Phase 4d)
+// ============================================================
+
+/** Postable EXPENSE accounts, for the expense-category picker. */
+export async function getExpenseCategoryAccounts() {
+  return db
+    .select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name })
+    .from(crmLedgerAccounts)
+    .where(and(eq(crmLedgerAccounts.type, "EXPENSE"), eq(crmLedgerAccounts.isPostable, true), eq(crmLedgerAccounts.isActive, true)))
+    .orderBy(crmLedgerAccounts.code);
+}
+
+/** Postable INCOME accounts, for the other-income-category picker. */
+export async function getIncomeCategoryAccounts() {
+  return db
+    .select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name })
+    .from(crmLedgerAccounts)
+    .where(and(eq(crmLedgerAccounts.type, "INCOME"), eq(crmLedgerAccounts.isPostable, true), eq(crmLedgerAccounts.isActive, true)))
+    .orderBy(crmLedgerAccounts.code);
+}
+
+const EXPENSE_PAGE_SIZE = 50;
+
+export async function getExpenses(page: number) {
+  const offset = (Math.max(1, page) - 1) * EXPENSE_PAGE_SIZE;
+  const [rows, totalRow] = await Promise.all([
+    db
+      .select({
+        id: crmExpenses.id,
+        expenseNumber: crmExpenses.expenseNumber,
+        expenseDate: crmExpenses.expenseDate,
+        payeeName: crmExpenses.payeeName,
+        amount: crmExpenses.amount,
+        method: crmExpenses.method,
+        status: crmExpenses.status,
+        categoryCode: crmLedgerAccounts.code,
+        categoryName: crmLedgerAccounts.name,
+        createdById: crmExpenses.createdById,
+      })
+      .from(crmExpenses)
+      .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmExpenses.categoryAccountId))
+      .orderBy(desc(crmExpenses.expenseDate), desc(crmExpenses.expenseNumber))
+      .limit(EXPENSE_PAGE_SIZE)
+      .offset(offset),
+    db.select({ count: count() }).from(crmExpenses),
+  ]);
+  return { expenses: rows, total: totalRow[0]?.count ?? 0, pageSize: EXPENSE_PAGE_SIZE };
+}
+
+export async function getExpenseDetail(expenseId: string) {
+  const rows = await db
+    .select({ expense: crmExpenses, categoryCode: crmLedgerAccounts.code, categoryName: crmLedgerAccounts.name })
+    .from(crmExpenses)
+    .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmExpenses.categoryAccountId))
+    .where(eq(crmExpenses.id, expenseId));
+  const row = rows[0];
+  if (!row) return null;
+  const items = await db.select().from(crmExpenseItems).where(eq(crmExpenseItems.expenseId, expenseId)).orderBy(crmExpenseItems.lineNumber);
+  return { expense: row.expense, categoryCode: row.categoryCode, categoryName: row.categoryName, items };
+}
+
+export type ExpenseDetail = NonNullable<Awaited<ReturnType<typeof getExpenseDetail>>>;
+
+const OTHER_INCOME_PAGE_SIZE = 50;
+
+export async function getOtherIncomeEntries(page: number) {
+  const offset = (Math.max(1, page) - 1) * OTHER_INCOME_PAGE_SIZE;
+  const [rows, totalRow] = await Promise.all([
+    db
+      .select({
+        id: crmOtherIncome.id,
+        incomeNumber: crmOtherIncome.incomeNumber,
+        incomeDate: crmOtherIncome.incomeDate,
+        payerName: crmOtherIncome.payerName,
+        amount: crmOtherIncome.amount,
+        method: crmOtherIncome.method,
+        status: crmOtherIncome.status,
+        categoryCode: crmLedgerAccounts.code,
+        categoryName: crmLedgerAccounts.name,
+        createdById: crmOtherIncome.createdById,
+      })
+      .from(crmOtherIncome)
+      .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmOtherIncome.categoryAccountId))
+      .orderBy(desc(crmOtherIncome.incomeDate), desc(crmOtherIncome.incomeNumber))
+      .limit(OTHER_INCOME_PAGE_SIZE)
+      .offset(offset),
+    db.select({ count: count() }).from(crmOtherIncome),
+  ]);
+  return { entries: rows, total: totalRow[0]?.count ?? 0, pageSize: OTHER_INCOME_PAGE_SIZE };
+}
+
+export async function getOtherIncomeDetail(otherIncomeId: string) {
+  const rows = await db
+    .select({ income: crmOtherIncome, categoryCode: crmLedgerAccounts.code, categoryName: crmLedgerAccounts.name })
+    .from(crmOtherIncome)
+    .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmOtherIncome.categoryAccountId))
+    .where(eq(crmOtherIncome.id, otherIncomeId));
+  const row = rows[0];
+  if (!row) return null;
+  const items = await db.select().from(crmOtherIncomeItems).where(eq(crmOtherIncomeItems.otherIncomeId, otherIncomeId)).orderBy(crmOtherIncomeItems.lineNumber);
+  return { income: row.income, categoryCode: row.categoryCode, categoryName: row.categoryName, items };
+}
+
+export type OtherIncomeDetail = NonNullable<Awaited<ReturnType<typeof getOtherIncomeDetail>>>;
+
+export async function getBankAccounts() {
+  return db
+    .select({ bank: crmBankAccounts, ledgerCode: crmLedgerAccounts.code, ledgerName: crmLedgerAccounts.name })
+    .from(crmBankAccounts)
+    .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmBankAccounts.ledgerAccountId))
+    .orderBy(crmLedgerAccounts.code);
+}
+
+/** Bank ledgers (children of 1120) not yet linked to a crm.BankAccount — for "attach details to an existing ledger" on the new-bank-account form. */
+export async function getUnlinkedBankLedgers() {
+  const accounts = await db
+    .select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, parentId: crmLedgerAccounts.parentId })
+    .from(crmLedgerAccounts)
+    .where(and(eq(crmLedgerAccounts.isPostable, true), eq(crmLedgerAccounts.isActive, true)));
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const bankLedgers = accounts.filter((a) => a.parentId && byId.get(a.parentId)?.code === "1120");
+  const linked = new Set((await db.select({ ledgerAccountId: crmBankAccounts.ledgerAccountId }).from(crmBankAccounts)).map((b) => b.ledgerAccountId));
+  return bankLedgers.filter((a) => !linked.has(a.id)).sort((a, b) => a.code.localeCompare(b.code));
+}
+
+const CHEQUE_PAGE_SIZE = 50;
+
+export async function getCheques(page: number) {
+  const offset = (Math.max(1, page) - 1) * CHEQUE_PAGE_SIZE;
+  const [rows, totalRow] = await Promise.all([
+    db.select().from(crmCheques).orderBy(desc(crmCheques.chequeDate), desc(crmCheques.createdAt)).limit(CHEQUE_PAGE_SIZE).offset(offset),
+    db.select({ count: count() }).from(crmCheques),
+  ]);
+  return { cheques: rows, total: totalRow[0]?.count ?? 0, pageSize: CHEQUE_PAGE_SIZE };
+}
+
+const CASH_BANK_PAGE_SIZE = 50;
+
+/** Statement lines for one bank account, newest first. */
+export async function getStatementLines(bankAccountId: string) {
+  const { crmBankStatementLines } = await import("@/db/crm-schema");
+  return db.select().from(crmBankStatementLines).where(eq(crmBankStatementLines.bankAccountId, bankAccountId)).orderBy(desc(crmBankStatementLines.txnDate));
+}
+
+/** Thin re-export so a page can call reconciliationSummary without importing the lib module directly. */
+export async function getReconciliationSummary(bankAccountId: string, asOfDate: Date) {
+  const { reconciliationSummary } = await import("@/lib/accounting/bank-reconciliation");
+  return reconciliationSummary({ bankAccountId, asOfDate }, db);
+}
+
+export async function getCashBankTransactions(page: number) {
+  const offset = (Math.max(1, page) - 1) * CASH_BANK_PAGE_SIZE;
+  const [rows, totalRow] = await Promise.all([
+    db
+      .select({ txn: crmCashBankTransactions, debitCode: crmLedgerAccounts.code, debitName: crmLedgerAccounts.name })
+      .from(crmCashBankTransactions)
+      .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmCashBankTransactions.debitAccountId))
+      .orderBy(desc(crmCashBankTransactions.txnDate), desc(crmCashBankTransactions.createdAt))
+      .limit(CASH_BANK_PAGE_SIZE)
+      .offset(offset),
+    db.select({ count: count() }).from(crmCashBankTransactions),
+  ]);
+  return { transactions: rows, total: totalRow[0]?.count ?? 0, pageSize: CASH_BANK_PAGE_SIZE };
 }

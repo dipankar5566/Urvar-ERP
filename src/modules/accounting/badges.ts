@@ -34,3 +34,31 @@ export const CREDIT_NOTE_REASON_LABELS: Record<string, string> = {
   CANCELLATION: "Cancellation",
   OTHER: "Other",
 };
+
+// Phase 4d (unification roadmap) — expenses, other income, cheques.
+
+export const APPROVAL_STATUS_VARIANT: Record<string, "default" | "secondary" | "outline" | "destructive"> = {
+  DRAFT: "secondary",
+  SUBMITTED: "outline",
+  APPROVED: "default",
+  REJECTED: "destructive",
+  CANCELLED: "destructive",
+};
+
+export const CHEQUE_STATUS_VARIANT: Record<string, "default" | "secondary" | "outline" | "destructive"> = {
+  OPEN: "outline",
+  DEPOSITED: "default",
+  CLEARED: "default",
+  CANCELLED: "destructive",
+};
+
+export const CASH_BANK_TYPE_LABELS: Record<string, string> = {
+  DEPOSIT: "Deposit",
+  WITHDRAWAL: "Withdrawal",
+  TRANSFER: "Transfer",
+  BANK_CHARGE: "Bank Charge",
+  INTEREST_INCOME: "Interest Income",
+  CASH_ADJUSTMENT: "Cash Adjustment",
+  BANK_ADJ_INCREASE: "Bank Adjustment (Increase)",
+  BANK_ADJ_DECREASE: "Bank Adjustment (Decrease)",
+};

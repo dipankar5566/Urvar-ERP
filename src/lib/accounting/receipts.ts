@@ -1,16 +1,18 @@
 // Ported from D:\urvar-crm\src\lib\accounting\receipts.ts, adapted to
-// Drizzle (unification roadmap Phase 4b). One deliberate scope cut: CRM's
-// special "hold a cheque in UNDEPOSITED_CHEQUES until it clears" workflow
-// (cheques.ts: openChequeForReceipt/releaseChequeForCancellation) is Phase
-// 4d scope (cash/bank/cheque reconciliation) and is not ported. CHEQUE
-// stays a valid PaymentMethod value; deposit-account validation here only
-// accepts Cash on Hand (1110) or an account under Bank Accounts (1120).
+// Drizzle (unification roadmap Phase 4b). CRM's "hold a cheque in
+// UNDEPOSITED_CHEQUES until it clears" workflow (cheques.ts:
+// openChequeForReceipt/releaseChequeForCancellation) is now implemented
+// (Phase 4d) — a CHEQUE receipt posts to UNDEPOSITED_CHEQUES instead of
+// `depositAccountId` and opens a crm.Cheque row; the deposit-account
+// validation below only runs for every other method.
 import { randomUUID } from "crypto";
 import { and, eq } from "drizzle-orm";
 import { atomic, writeAudit } from "@/lib/ledger";
 import type { DbOrTx, Tx } from "@/db";
 import { crmCustomers, crmLedgerAccounts, crmOrders, crmReceiptAllocations, crmReceipts, crmSalesInvoices } from "@/db/crm-schema";
 import { postJournalEntry, reverseJournalEntry, type PostingLine } from "./posting";
+import { openChequeForReceipt, releaseChequeForCancellation, ChequeError } from "./cheques";
+import { loadAccountMap, requireAccount } from "./account-map";
 import { requireCompany } from "./company";
 import { financialYearOf } from "./fiscal";
 import { allocateDocumentNumber, DOCUMENT_TYPES } from "./numbering";
@@ -153,22 +155,36 @@ export async function recordReceipt(input: RecordReceiptInput, existingTx?: Tx):
     const tdsDeducted = round(input.tdsDeducted ?? 0);
     if (isNegative(tdsDeducted)) throw new ReceiptError("TDS deducted cannot be negative.");
 
-    // postJournalEntry only checks that an account is active and postable,
-    // not what kind it is — without this, a crafted depositAccountId could
-    // post a customer receipt as a debit to an expense or liability
-    // account. Money received is deposited to Cash on Hand (1110) or any
-    // account under Bank Accounts (1120) — the same set the receipt form
-    // offers.
-    const depositRows = await tx.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, parentId: crmLedgerAccounts.parentId }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, input.depositAccountId));
-    const deposit = depositRows[0];
-    if (!deposit) throw new ReceiptError("Deposit account not found.");
-    let parentCode: string | null = null;
-    if (deposit.parentId) {
-      const parentRows = await tx.select({ code: crmLedgerAccounts.code }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, deposit.parentId));
-      parentCode = parentRows[0]?.code ?? null;
+    // A cheque not yet deposited can be held in UNDEPOSITED_CHEQUES — that
+    // holding account is a valid depositAccountId ONLY for a CHEQUE
+    // receipt; a cheque deposited straight to a bank (depositAccountId is
+    // a real bank account) opens no Cheque row at all, exactly as if it
+    // were cash.
+    const accountMap = await loadAccountMap(tx);
+    const undepositedChequesId = requireAccount(accountMap, "UNDEPOSITED_CHEQUES");
+    const isHeldAsCheque = input.depositAccountId === undepositedChequesId;
+    if (isHeldAsCheque && input.method !== "CHEQUE") {
+      throw new ReceiptError("Only a cheque receipt may be held in Undeposited Cheques.");
     }
-    if (deposit.code !== "1110" && parentCode !== "1120") {
-      throw new ReceiptError("Money received must be deposited to Cash on Hand or a bank account.");
+
+    if (!isHeldAsCheque) {
+      // postJournalEntry only checks that an account is active and
+      // postable, not what kind it is — without this, a crafted
+      // depositAccountId could post a customer receipt as a debit to an
+      // expense or liability account. Money received is deposited to Cash
+      // on Hand (1110) or any account under Bank Accounts (1120) — the
+      // same set the receipt form offers.
+      const depositRows = await tx.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, parentId: crmLedgerAccounts.parentId }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, input.depositAccountId));
+      const deposit = depositRows[0];
+      if (!deposit) throw new ReceiptError("Deposit account not found.");
+      let parentCode: string | null = null;
+      if (deposit.parentId) {
+        const parentRows = await tx.select({ code: crmLedgerAccounts.code }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, deposit.parentId));
+        parentCode = parentRows[0]?.code ?? null;
+      }
+      if (deposit.code !== "1110" && parentCode !== "1120") {
+        throw new ReceiptError("Money received must be deposited to Cash on Hand or a bank account.");
+      }
     }
 
     const allocationInputs = input.allocations ?? [];
@@ -266,6 +282,10 @@ export async function recordReceipt(input: RecordReceiptInput, existingTx?: Tx):
 
     await tx.update(crmReceipts).set({ postedEntryId: posted.entryId }).where(eq(crmReceipts.id, receiptId));
 
+    if (isHeldAsCheque) {
+      await openChequeForReceipt(tx, { receiptId, amount, chequeDate: input.receiptDate, chequeNumber: input.reference ?? null });
+    }
+
     for (const a of allocationRows) {
       await refreshInvoiceStatus(tx, a.invoiceId);
     }
@@ -313,6 +333,17 @@ export async function cancelReceipt(input: CancelReceiptInput, existingTx?: Tx):
     if (!receipt.postedEntryId) throw new ReceiptError("This receipt was never posted.");
 
     const allocations = await tx.select({ invoiceId: crmReceiptAllocations.invoiceId }).from(crmReceiptAllocations).where(eq(crmReceiptAllocations.receiptId, receipt.id));
+
+    // A cheque still OPEN when its receipt is cancelled is released
+    // (CANCELLED) in the same transaction — a no-op when this receipt
+    // never opened one. If the cheque has already been deposited/cleared,
+    // this throws, telling the caller to reopen it first (a bounced
+    // cheque is "reopen, then cancel the receipt").
+    try {
+      await releaseChequeForCancellation(tx, { receiptId: receipt.id });
+    } catch (e) {
+      throw e instanceof ChequeError ? new ReceiptError(e.message) : e;
+    }
 
     await reverseJournalEntry({ entryId: receipt.postedEntryId, reason: input.reason, postedById: input.cancelledById, actorId: input.actorId }, tx);
 

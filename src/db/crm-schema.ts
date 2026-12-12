@@ -681,10 +681,9 @@ export const crmSalesInvoiceItems = crmSchema.table("SalesInvoiceItem", {
 // invoices via crmReceiptAllocations; any unallocated remainder becomes an
 // advance (ADVANCE_FROM_CUSTOMER). tdsDeducted (Vyapar parity): withheld TDS
 // settles an allocation like cash does, so `amount + tdsDeducted` is the
-// real cap on what can be allocated. CHEQUE stays a valid method value here,
-// but the special "hold in UNDEPOSITED_CHEQUES" workflow (cheques.ts in CRM)
-// is Phase 4d scope and deliberately not ported — deposit-account validation
-// only accepts Cash on Hand or an account under Bank Accounts.
+// real cap on what can be allocated. CHEQUE's special "hold in
+// UNDEPOSITED_CHEQUES until it clears" workflow (lib/accounting/cheques.ts)
+// is implemented as of Phase 4d — see receipts.ts's recordReceipt().
 export const crmReceipts = crmSchema.table("Receipt", {
   id: text("id").primaryKey(),
   receiptNumber: text("receiptNumber").notNull(),
@@ -884,11 +883,9 @@ export const crmPurchaseInvoiceItems = crmSchema.table("PurchaseInvoiceItem", {
 
 // Mirrors crmReceipts exactly, direction reversed: money leaves a cash/bank
 // account, reduces AP_TRADE for what's allocated, and anything unallocated
-// becomes an advance in ADVANCE_TO_SUPPLIER. Same deliberate scope cut as
-// crmReceipts: CRM's cheque-hold/UNWITHDRAWN_CHEQUES workflow is Phase 4d
-// and not ported — CHEQUE stays a valid PaymentMethod value, payment-
-// account validation only accepts Cash on Hand or an account under Bank
-// Accounts.
+// becomes an advance in ADVANCE_TO_SUPPLIER. CHEQUE's cheque-hold/
+// UNWITHDRAWN_CHEQUES workflow is implemented as of Phase 4d — see
+// supplier-payments.ts's recordSupplierPayment().
 export const crmSupplierPayments = crmSchema.table("SupplierPayment", {
   id: text("id").primaryKey(),
   paymentNumber: text("paymentNumber").notNull(),
@@ -916,5 +913,216 @@ export const crmSupplierPaymentAllocations = crmSchema.table("SupplierPaymentAll
   paymentId: text("paymentId").notNull(),
   invoiceId: text("invoiceId").notNull(),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+// ============================================================
+// EXPENSES, OTHER INCOME, BANK ACCOUNTS & CHEQUES
+// (unification roadmap Phase 4d)
+//
+// All 8 tables below are live, real tables moved over by the Phase 2
+// cutover (confirmed via direct introspection, 2026-12-12: every one of
+// them at 0 rows — a clean slate, unlike Phase 4c's Supplier/
+// PurchaseInvoice). Every column/enum is transcribed 1:1 from how they
+// exist live (information_schema), not from schema.prisma.
+// ============================================================
+
+export const crmExpenseStatus = crmSchema.enum("ExpenseStatus", ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "CANCELLED"]);
+export const crmOtherIncomeStatus = crmSchema.enum("OtherIncomeStatus", ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "CANCELLED"]);
+export const crmChequeDirection = crmSchema.enum("ChequeDirection", ["RECEIVED", "ISSUED"]);
+export const crmChequeStatus = crmSchema.enum("ChequeStatus", ["OPEN", "DEPOSITED", "CLEARED", "CANCELLED"]);
+export const crmBankStatementLineStatus = crmSchema.enum("BankStatementLineStatus", ["UNMATCHED", "MATCHED", "IGNORED"]);
+export const crmCashBankTxnType = crmSchema.enum("CashBankTxnType", [
+  "DEPOSIT", "WITHDRAWAL", "TRANSFER", "BANK_CHARGE", "INTEREST_INCOME", "CASH_ADJUSTMENT", "BANK_ADJ_INCREASE", "BANK_ADJ_DECREASE",
+]);
+
+// A simple, immediately-paid expense — rent, courier, office supplies — as
+// distinct from a PurchaseInvoice, which carries an ongoing AP balance.
+// DRAFT -> SUBMITTED -> APPROVED (posts in the same step) or REJECTED/
+// CANCELLED. Two shapes coexist: a legacy flat amount (no items, `amount`
+// entered directly) or an itemised expense (crmExpenseItems, optional GST).
+export const crmExpenses = crmSchema.table("Expense", {
+  id: text("id").primaryKey(),
+  expenseNumber: text("expenseNumber").notNull(),
+  companyId: text("companyId").notNull(),
+  expenseDate: timestamp("expenseDate", { mode: "string" }).notNull(),
+  categoryAccountId: text("categoryAccountId").notNull(),
+  payeeName: text("payeeName").notNull(),
+  description: text("description"),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  method: crmPaymentMethod("method").notNull(),
+  paymentAccountId: text("paymentAccountId").notNull(),
+  status: crmExpenseStatus("status").notNull(),
+  submittedAt: timestamp("submittedAt", { mode: "string" }),
+  approvedById: text("approvedById"),
+  approvedAt: timestamp("approvedAt", { mode: "string" }),
+  rejectedReason: text("rejectedReason"),
+  postedEntryId: text("postedEntryId"),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
+  claimInputCredit: boolean("claimInputCredit").notNull(),
+  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
+  isGstApplicable: boolean("isGstApplicable").notNull(),
+  roundOff: numeric("roundOff", { precision: 6, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
+  subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
+  transportAmount: numeric("transportAmount", { precision: 12, scale: 2 }).notNull(),
+});
+
+export const crmExpenseItems = crmSchema.table("ExpenseItem", {
+  id: text("id").primaryKey(),
+  expenseId: text("expenseId").notNull(),
+  description: text("description").notNull(),
+  quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
+  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
+  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }).notNull(),
+  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }).notNull(),
+  taxAmount: numeric("taxAmount", { precision: 14, scale: 2 }).notNull(),
+  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
+  lineNumber: integer("lineNumber").notNull(),
+});
+
+// The dual of crmExpenses: miscellaneous income that isn't a sale (scrap
+// sold, bank interest, a one-off service charge). Same lifecycle, every
+// Dr/Cr reversed — money comes IN (depositAccountId), and any GST it
+// carries is always output tax owed, never a claimable credit.
+export const crmOtherIncome = crmSchema.table("OtherIncome", {
+  id: text("id").primaryKey(),
+  incomeNumber: text("incomeNumber").notNull(),
+  companyId: text("companyId").notNull(),
+  incomeDate: timestamp("incomeDate", { mode: "string" }).notNull(),
+  categoryAccountId: text("categoryAccountId").notNull(),
+  payerName: text("payerName").notNull(),
+  description: text("description"),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  isGstApplicable: boolean("isGstApplicable").notNull(),
+  subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
+  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
+  roundOff: numeric("roundOff", { precision: 6, scale: 2 }).notNull(),
+  method: crmPaymentMethod("method").notNull(),
+  depositAccountId: text("depositAccountId").notNull(),
+  status: crmOtherIncomeStatus("status").notNull(),
+  submittedAt: timestamp("submittedAt", { mode: "string" }),
+  approvedById: text("approvedById"),
+  approvedAt: timestamp("approvedAt", { mode: "string" }),
+  rejectedReason: text("rejectedReason"),
+  postedEntryId: text("postedEntryId"),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+export const crmOtherIncomeItems = crmSchema.table("OtherIncomeItem", {
+  id: text("id").primaryKey(),
+  otherIncomeId: text("otherIncomeId").notNull(),
+  description: text("description").notNull(),
+  quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
+  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
+  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }).notNull(),
+  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }).notNull(),
+  taxAmount: numeric("taxAmount", { precision: 14, scale: 2 }).notNull(),
+  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
+  lineNumber: integer("lineNumber").notNull(),
+});
+
+// Bank account master. The money still lives on a crmLedgerAccounts row
+// under 1120 Bank Accounts (receipts/payments/transfers keep posting there
+// exactly as before) — this adds only identity (number, IFSC, UPI) plus an
+// opening balance, posted once against OPENING_BALANCE_EQUITY.
+// `isActive` is a display flag for pickers; it does not deactivate the
+// underlying ledger account.
+export const crmBankAccounts = crmSchema.table("BankAccount", {
+  id: text("id").primaryKey(),
+  ledgerAccountId: text("ledgerAccountId").notNull(),
+  displayName: text("displayName").notNull(),
+  bankName: text("bankName"),
+  branch: text("branch"),
+  accountNumber: text("accountNumber"),
+  ifsc: text("ifsc"),
+  accountHolderName: text("accountHolderName"),
+  upiId: text("upiId"),
+  isOverdraft: boolean("isOverdraft").notNull(),
+  printOnInvoice: boolean("printOnInvoice").notNull(),
+  openingBalance: numeric("openingBalance", { precision: 14, scale: 2 }).notNull(),
+  openingDate: timestamp("openingDate", { mode: "string" }),
+  openingEntryId: text("openingEntryId"),
+  openingRevision: integer("openingRevision").notNull(),
+  linkedExistingLedger: boolean("linkedExistingLedger").notNull(),
+  isActive: boolean("isActive").notNull(),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  // Saved column-mapping for the next bank-statement import, so the
+  // mapping step is skipped after the first upload for this bank.
+  statementColumnMap: jsonb("statementColumnMap"),
+});
+
+// A cheque held in transit — RECEIVED (sits in UNDEPOSITED_CHEQUES until
+// deposited/cleared) or ISSUED (sits in UNWITHDRAWN_CHEQUES until it
+// clears the issuer's bank). Exactly one of receiptId/supplierPaymentId is
+// set, matching which direction created it. transferRevision lets a
+// reopen-then-retransfer cycle post a fresh idempotency key each time.
+export const crmCheques = crmSchema.table("Cheque", {
+  id: text("id").primaryKey(),
+  direction: crmChequeDirection("direction").notNull(),
+  status: crmChequeStatus("status").notNull(),
+  chequeNumber: text("chequeNumber"),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  chequeDate: timestamp("chequeDate", { mode: "string" }).notNull(),
+  receiptId: text("receiptId"),
+  supplierPaymentId: text("supplierPaymentId"),
+  bankLedgerAccountId: text("bankLedgerAccountId"),
+  transferDate: timestamp("transferDate", { mode: "string" }),
+  transferEntryId: text("transferEntryId"),
+  transferRevision: integer("transferRevision").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// One row per uploaded bank-statement line, grouped by importBatch.
+// Matching links an already-posted crmJournalLines row to a statement row
+// confirming it cleared — matching never posts anything new.
+// matchedJournalLineId is unique: a journal line can be claimed by at most
+// one statement line, enforced by the live DB's own unique index.
+export const crmBankStatementLines = crmSchema.table("BankStatementLine", {
+  id: text("id").primaryKey(),
+  bankAccountId: text("bankAccountId").notNull(),
+  importBatch: text("importBatch").notNull(),
+  txnDate: timestamp("txnDate", { mode: "string" }).notNull(),
+  description: text("description").notNull(),
+  reference: text("reference"),
+  withdrawal: numeric("withdrawal", { precision: 14, scale: 2 }).notNull(),
+  deposit: numeric("deposit", { precision: 14, scale: 2 }).notNull(),
+  status: crmBankStatementLineStatus("status").notNull(),
+  matchedJournalLineId: text("matchedJournalLineId"),
+  matchedAt: timestamp("matchedAt", { mode: "string" }),
+  matchedById: text("matchedById"),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+// The catch-all for cash/bank movement not already captured by a Receipt,
+// Expense or SupplierPayment: deposits, withdrawals, inter-account
+// transfers, bank charges, interest income, and a physical cash-count
+// correction. `type` only decides which side of the entry each account
+// landed on at creation time — never branched on again afterward.
+export const crmCashBankTransactions = crmSchema.table("CashBankTransaction", {
+  id: text("id").primaryKey(),
+  type: crmCashBankTxnType("type").notNull(),
+  txnDate: timestamp("txnDate", { mode: "string" }).notNull(),
+  debitAccountId: text("debitAccountId").notNull(),
+  creditAccountId: text("creditAccountId").notNull(),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  reference: text("reference"),
+  notes: text("notes"),
+  postedEntryId: text("postedEntryId"),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
 });

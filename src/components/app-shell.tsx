@@ -37,6 +37,11 @@ import {
   FileMinus2,
   FileStack,
   Banknote,
+  ReceiptText,
+  PiggyBank,
+  Landmark,
+  Scroll,
+  ArrowLeftRight,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
@@ -76,6 +81,12 @@ const NAV = [
   { href: "/accounting/credit-notes", label: "Credit Notes", icon: FileMinus2, capability: "accounts" as Capability },
   { href: "/accounting/purchase-invoices", label: "Purchase Invoices", icon: FileStack, capability: "accounts" as Capability },
   { href: "/accounting/supplier-payments", label: "Supplier Payments", icon: Banknote, capability: "accounts" as Capability },
+  { href: "/accounting/expenses", label: "Expenses", icon: ReceiptText, capability: "accounts" as Capability },
+  { href: "/accounting/other-income", label: "Other Income", icon: PiggyBank, capability: "accounts" as Capability },
+  { href: "/accounting/bank-accounts", label: "Bank Accounts", icon: Landmark, capability: "accounts" as Capability },
+  { href: "/accounting/cheques", label: "Cheques", icon: Scroll, capability: "accounts" as Capability },
+  { href: "/accounting/cash-bank", label: "Cash / Bank", icon: ArrowLeftRight, capability: "accounts" as Capability },
+  { href: "/accounting/bank-reconciliation", label: "Bank Reconciliation", icon: Landmark, capability: "accounts" as Capability },
   { href: "/masters", label: "Masters", icon: Settings2, adminOnly: true },
 ];
 

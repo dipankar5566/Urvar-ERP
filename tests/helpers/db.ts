@@ -49,6 +49,14 @@ export async function testUserId(tx: Tx): Promise<string> {
   return user.id;
 }
 
+/** A crm.User id distinct from `excludeId` — for approve/approval-chain tests that need two different actors. */
+export async function otherUserId(tx: Tx, excludeId: string): Promise<string> {
+  const rows = await tx.select({ id: crmUsers.id }).from(crmUsers).limit(2);
+  const other = rows.find((u) => u.id !== excludeId);
+  if (!other) throw new Error("Need at least two crm.User rows for this test.");
+  return other.id;
+}
+
 /** Resolve a seeded ledger account id by its chart-of-accounts code. */
 export async function accountId(tx: Tx, code: string): Promise<string> {
   const account = (await tx.select({ id: crmLedgerAccounts.id }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.code, code)))[0];
