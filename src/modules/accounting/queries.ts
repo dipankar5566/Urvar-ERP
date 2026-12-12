@@ -354,12 +354,37 @@ export async function getReceipts(page: number) {
 
 /** Accounts a receipt may be deposited to: Cash on Hand (1110) or any account under Bank Accounts (1120). */
 export async function getDepositAccountOptions() {
-  const accounts = await db
-    .select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, parentId: crmLedgerAccounts.parentId })
-    .from(crmLedgerAccounts)
-    .where(and(eq(crmLedgerAccounts.isPostable, true), eq(crmLedgerAccounts.isActive, true)));
-  const byId = new Map(accounts.map((a) => [a.id, a]));
-  return accounts.filter((a) => a.code === "1110" || (a.parentId && byId.get(a.parentId)?.code === "1120")).sort((a, b) => a.code.localeCompare(b.code));
+  // Same bug class as `getUnlinkedBankLedgers()`'s original version: the
+  // parent lookup must see EVERY account, not just postable/active ones —
+  // 1120 "Bank Accounts" is itself a non-postable grouping account, so
+  // building `byId` from a query that already excludes non-postable rows
+  // drops 1120 itself, making every child's `parent?.code === "1120"` check
+  // silently fail. This real bug predates Phase 4d (present since Phase 4b)
+  // and meant this picker never actually offered any real bank account,
+  // only Cash on Hand — caught here because Phase 4d's cash/bank-transfer
+  // verification was the first to actually pick a second account from it.
+  const allAccounts = await db.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, parentId: crmLedgerAccounts.parentId, isPostable: crmLedgerAccounts.isPostable, isActive: crmLedgerAccounts.isActive }).from(crmLedgerAccounts);
+  const byId = new Map(allAccounts.map((a) => [a.id, a]));
+  return allAccounts
+    .filter((a) => a.isPostable && a.isActive && (a.code === "1110" || (a.parentId && byId.get(a.parentId)?.code === "1120")))
+    .sort((a, b) => a.code.localeCompare(b.code));
+}
+
+/**
+ * Same as `getDepositAccountOptions()`, plus UNDEPOSITED_CHEQUES (1115) — the
+ * one extra choice a receipt (not an expense, not a plain cash/bank
+ * transaction) may be deposited to, which holds a CHEQUE receipt via the
+ * Phase 4d retrofit in `receipts.ts` instead of posting straight to a real
+ * account. Without this option in the picker, that retrofit's holding-
+ * account branch is unreachable through the UI — a real gap, not a
+ * hypothetical one.
+ */
+export async function getReceiptDepositAccountOptions() {
+  const [options, { loadAccountMap, requireAccount }] = await Promise.all([getDepositAccountOptions(), import("@/lib/accounting/account-map")]);
+  const map = await loadAccountMap(db);
+  const undepositedId = requireAccount(map, "UNDEPOSITED_CHEQUES");
+  const rows = await db.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, undepositedId));
+  return [...options, ...rows].sort((a, b) => a.code.localeCompare(b.code));
 }
 
 const CREDIT_NOTE_PAGE_SIZE = 50;
@@ -511,6 +536,15 @@ export async function getSupplierPayments(page: number) {
 /** Accounts a supplier payment may be paid from: Cash on Hand (1110) or any account under Bank Accounts (1120). Same set as getDepositAccountOptions. */
 export async function getPaymentAccountOptions() {
   return getDepositAccountOptions();
+}
+
+/** Same as `getPaymentAccountOptions()`, plus UNWITHDRAWN_CHEQUES (2165) — the cheque-hold counterpart for a supplier payment, same reasoning as `getReceiptDepositAccountOptions()`. */
+export async function getSupplierPaymentAccountOptions() {
+  const [options, { loadAccountMap, requireAccount }] = await Promise.all([getPaymentAccountOptions(), import("@/lib/accounting/account-map")]);
+  const map = await loadAccountMap(db);
+  const unwithdrawnId = requireAccount(map, "UNWITHDRAWN_CHEQUES");
+  const rows = await db.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name }).from(crmLedgerAccounts).where(eq(crmLedgerAccounts.id, unwithdrawnId));
+  return [...options, ...rows].sort((a, b) => a.code.localeCompare(b.code));
 }
 
 /**
@@ -670,12 +704,16 @@ export async function getBankAccounts() {
 
 /** Bank ledgers (children of 1120) not yet linked to a crm.BankAccount — for "attach details to an existing ledger" on the new-bank-account form. */
 export async function getUnlinkedBankLedgers() {
-  const accounts = await db
-    .select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, parentId: crmLedgerAccounts.parentId })
-    .from(crmLedgerAccounts)
-    .where(and(eq(crmLedgerAccounts.isPostable, true), eq(crmLedgerAccounts.isActive, true)));
-  const byId = new Map(accounts.map((a) => [a.id, a]));
-  const bankLedgers = accounts.filter((a) => a.parentId && byId.get(a.parentId)?.code === "1120");
+  // The parent lookup needs EVERY account, not just postable/active ones —
+  // 1120 "Bank Accounts" is itself a non-postable grouping account, so
+  // filtering it out of `byId` before resolving `parentId` would make every
+  // child's `parent?.code === "1120"` check silently fail (a real bug this
+  // comment replaces: the original query applied the isPostable/isActive
+  // filter to the SAME select used to build the parent-lookup map, which
+  // excluded 1120 itself and made this function always return []).
+  const allAccounts = await db.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, parentId: crmLedgerAccounts.parentId, isPostable: crmLedgerAccounts.isPostable, isActive: crmLedgerAccounts.isActive }).from(crmLedgerAccounts);
+  const byId = new Map(allAccounts.map((a) => [a.id, a]));
+  const bankLedgers = allAccounts.filter((a) => a.isPostable && a.isActive && a.parentId && byId.get(a.parentId)?.code === "1120");
   const linked = new Set((await db.select({ ledgerAccountId: crmBankAccounts.ledgerAccountId }).from(crmBankAccounts)).map((b) => b.ledgerAccountId));
   return bankLedgers.filter((a) => !linked.has(a.id)).sort((a, b) => a.code.localeCompare(b.code));
 }

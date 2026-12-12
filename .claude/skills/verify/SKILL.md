@@ -546,3 +546,65 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   way to populate test data for an UI gap but doesn't prove a user could ever set this
   themselves through the capture form. Flagged as a real, scoped gap for a future small
   follow-up (not blocking — every other Phase 4c flow works without it), not silently skipped.
+
+## Gotchas found verifying Phase 4d (expenses, other income, bank accounts, cheques)
+
+- **A real, pre-existing bug predating Phase 4d, caught only because this run was the first to
+  actually pick a SECOND account out of a bank-account picker**: `getDepositAccountOptions()`
+  (`modules/accounting/queries.ts`, live since Phase 4b) and `getUnlinkedBankLedgers()` (added
+  this phase) both built their "is this a child of 1120 Bank Accounts" parent lookup from a
+  query that had ALREADY filtered to `isPostable = true AND isActive = true` — but 1120 "Bank
+  Accounts" is itself a non-postable grouping account, so it was never in that filtered set, so
+  every child's `byId.get(parentId)?.code === "1120"` check silently failed and both functions
+  always returned nothing but Cash on Hand (or, for `getUnlinkedBankLedgers`, literally always
+  `[]`). Every prior phase's receipt/payment verify script only ever used the *first* (default)
+  option from this picker, so the bug was invisible until this phase's cash/bank TRANSFER test
+  tried to pick a second, different bank account and the `<select>` had no second option to
+  pick. Fixed by building the parent-lookup map from an UNFILTERED query and applying the
+  postable/active filter only to the candidate list afterward — the same shape bug, same fix, in
+  both functions. Lesson: a query that filters rows before using them to resolve a *parent*
+  relationship will silently exclude any parent that doesn't itself pass that filter — common
+  whenever a grouping/non-postable node is the very thing being matched against.
+- **A loose `button:has-text("Cancel")` on the Sales Invoice detail page matches the unrelated
+  "Cancel Invoice" button, not a receipt's own Cancel.** A receipt's `CancelReceiptButton` only
+  renders on the dedicated `/accounting/receipts` list page (scoped to its own table row), not
+  on the invoice detail page at all — this repo's receipts and invoices are cancelled from two
+  different screens. Scope to the receipt's own row on `/accounting/receipts` instead of
+  `.first()`-ing a substring match on an unrelated page.
+- **The cheque-hold retrofit's real contract (confirmed against `cheques.test.ts`, not
+  guessable from `schema.prisma` alone): a CHEQUE receipt/payment only opens a `crm.Cheque` row
+  when the caller's `depositAccountId`/`paymentAccountId` is literally the
+  `UNDEPOSITED_CHEQUES`/`UNWITHDRAWN_CHEQUES` holding account** — picking that account with any
+  other method is refused, and picking a REAL bank account with method CHEQUE opens no Cheque
+  row at all (posts straight through, same as cash). The receipt/invoice capture dialogs' own
+  deposit/payment-account pickers (`getDepositAccountOptions`/`getPaymentAccountOptions`) never
+  included the holding accounts — a second real gap this phase closed with two new query
+  functions (`getReceiptDepositAccountOptions`/`getSupplierPaymentAccountOptions`) that add
+  exactly the one holding account onto the existing list, scoped to the receipt/payment dialogs
+  only (expenses/other-income/cash-bank keep the plain list — they have no cheque-hold logic).
+- **`BANK_ADJ_INCREASE`/`BANK_ADJ_DECREASE`'s account picker in the Cash/Bank dialog still
+  defaults to whatever `accounts[0]` is (alphabetically Cash on Hand, 1110)**, even though
+  `createCashBankTransaction`'s `assertBankLedger` requires a real bank ledger under 1120 and
+  correctly refuses Petty Cash server-side. Not a correctness bug (the refusal works), but a UI
+  polish gap: a user who doesn't change the pre-selected account for these two types gets a
+  confusing silent-looking failure (dialog just stays open) rather than a picker that only ever
+  offers valid accounts. Select the right account explicitly when testing this type rather than
+  trusting the default.
+- **Two `button:has-text(...)` selector collisions this phase, both the same root cause as the
+  Phase 4b/4c "loose substring match" gotcha**: (1) `Import Statement`'s `DialogTrigger` button
+  and the dialog's own `Import` submit button both match `button:has-text("Import")` — Playwright
+  picks the trigger (already open, `aria-expanded="true"`) and the click is swallowed by the
+  still-open overlay. Scope the submit click to `[data-slot=dialog-content] button:has-text(...)`.
+  (2) Logging in as a second user mid-script needs `page.context().clearCookies()` before
+  revisiting `/login` — otherwise the already-authenticated session just redirects away from
+  `/login` before `#username` ever renders, and `page.fill("#username", ...)` times out.
+- **Production's `urvar_erp_dev` has never had BankAccount/Cheque/BankStatementLine/
+  CashBankTransaction rows at all (confirmed 0 rows across all 8 new tables, 2026-12-12), and
+  exactly two real bank ledgers exist under 1120** (`1121` Bank - Current Account, `1122` Bank -
+  Flipkart Settlement) — a clean slate unlike Phase 4c's Supplier/PurchaseInvoice. This makes
+  the "link to an EXISTING ledger, no opening entry" test straightforward (both 1121/1122 start
+  unlinked in a fresh clone) but means re-running this phase's verify script twice against the
+  SAME scratch clone without re-cloning will exhaust both and the test needs a fresh clone again
+  — same "mutation-heavy verify needs its own disposable clone, re-taken per run if you retry"
+  lesson as Phase 4b/4c, just worth restating because this phase's fixture pool (2 ledgers) is
+  smaller than usual.
