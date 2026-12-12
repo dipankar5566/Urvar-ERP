@@ -18,6 +18,10 @@ import { periodsForYear, financialYearLabel } from "@/lib/accounting/fiscal";
 import { profitAndLoss } from "@/lib/accounting/financial-reports";
 import { requireCompany } from "@/lib/accounting/company";
 import { toAmountString } from "@/lib/accounting/money";
+import { TaxRateError } from "@/lib/accounting/tax";
+import { createInvoiceFromOrder, cancelInvoice, InvoicingError } from "@/lib/accounting/invoicing";
+import { recordReceipt, cancelReceipt, ReceiptError } from "@/lib/accounting/receipts";
+import { createCreditNote, cancelCreditNote, CreditNoteError } from "@/lib/accounting/credit-notes";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
@@ -345,6 +349,177 @@ export async function verifyTaxRate(taxRateId: string, note: string): Promise<Ac
     if (result.ok) revalidatePath("/accounting/tax-rates");
     return result;
   } catch (e) {
+    return fail(e);
+  }
+}
+
+// ---------- Sales invoicing, receipts & credit notes (Phase 4b) ----------
+
+const invoiceSchema = z.object({
+  orderId: z.string().min(1),
+  dueDate: z.string().optional(),
+  freightAmount: z.coerce.number().min(0).optional(),
+  discountAmount: z.coerce.number().min(0).optional(),
+  notes: z.string().optional(),
+  termsAndConditions: z.string().optional(),
+});
+
+/**
+ * Invoices every order line's full remaining quantity — the Phase 4b UI
+ * doesn't yet expose the partial-line-selection `createInvoiceFromOrder()`
+ * itself supports (same scoping as Phase 4a's manual-entry form not
+ * exposing every posting.ts capability); a future slice can add that.
+ */
+export async function createInvoiceFromOrderAction(input: z.infer<typeof invoiceSchema>): Promise<{ ok: true; invoiceId: string } | { ok: false; error: string }> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = invoiceSchema.parse(input);
+
+    const result = await createInvoiceFromOrder({
+      orderId: data.orderId,
+      invoiceDate: new Date(),
+      dueDate: data.dueDate ? new Date(data.dueDate) : null,
+      freightAmount: data.freightAmount,
+      discountAmount: data.discountAmount,
+      notes: data.notes || null,
+      termsAndConditions: data.termsAndConditions || null,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath("/accounting/invoices");
+    revalidatePath("/orders");
+    revalidatePath(`/orders/${data.orderId}`);
+    return { ok: true, invoiceId: result.invoiceId };
+  } catch (e) {
+    if (e instanceof InvoicingError || e instanceof TaxRateError) return { ok: false, error: e.message };
+    return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
+  }
+}
+
+const cancelInvoiceSchema = z.object({
+  invoiceId: z.string().min(1),
+  reason: z.string().min(3, "Give a reason for the cancellation."),
+});
+
+export async function cancelInvoiceAction(input: z.infer<typeof cancelInvoiceSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelInvoiceSchema.parse(input);
+    await cancelInvoice({ invoiceId: data.invoiceId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/invoices");
+    revalidatePath(`/accounting/invoices/${data.invoiceId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof InvoicingError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const allocationSchema = z.object({ invoiceId: z.string().min(1), amount: z.coerce.number().positive() });
+
+const recordReceiptSchema = z.object({
+  customerId: z.string().min(1),
+  receiptDate: z.string().min(1),
+  amount: z.coerce.number().positive(),
+  method: z.enum(["CASH", "BANK_TRANSFER", "UPI", "CHEQUE", "CARD", "OTHER"]),
+  reference: z.string().optional(),
+  depositAccountId: z.string().min(1),
+  allocations: z.array(allocationSchema).default([]),
+  notes: z.string().optional(),
+  tdsDeducted: z.coerce.number().min(0).optional(),
+});
+
+export async function recordReceiptAction(input: z.infer<typeof recordReceiptSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = recordReceiptSchema.parse(input);
+
+    await recordReceipt({
+      customerId: data.customerId,
+      receiptDate: new Date(data.receiptDate),
+      amount: data.amount,
+      method: data.method,
+      reference: data.reference || null,
+      depositAccountId: data.depositAccountId,
+      allocations: data.allocations,
+      notes: data.notes || null,
+      tdsDeducted: data.tdsDeducted,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath("/accounting/receipts");
+    revalidatePath("/accounting/invoices");
+    for (const a of data.allocations) revalidatePath(`/accounting/invoices/${a.invoiceId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof ReceiptError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const cancelReceiptSchema = z.object({
+  receiptId: z.string().min(1),
+  reason: z.string().min(3, "Give a reason for the cancellation."),
+});
+
+export async function cancelReceiptAction(input: z.infer<typeof cancelReceiptSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelReceiptSchema.parse(input);
+    await cancelReceipt({ receiptId: data.receiptId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/receipts");
+    revalidatePath("/accounting/invoices");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof ReceiptError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const creditNoteSchema = z.object({
+  invoiceId: z.string().min(1),
+  noteDate: z.string().min(1),
+  reason: z.enum(["SALES_RETURN", "RATE_DIFFERENCE", "SHORTAGE", "POST_SALE_DISCOUNT", "CANCELLATION", "OTHER"]),
+  narration: z.string().optional(),
+});
+
+/** Credits every invoice line's full remaining quantity — same MVP scoping as createInvoiceFromOrderAction. */
+export async function createCreditNoteAction(input: z.infer<typeof creditNoteSchema>): Promise<{ ok: true; creditNoteId: string } | { ok: false; error: string }> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = creditNoteSchema.parse(input);
+
+    const result = await createCreditNote({
+      invoiceId: data.invoiceId,
+      noteDate: new Date(data.noteDate),
+      reason: data.reason,
+      narration: data.narration || null,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath("/accounting/credit-notes");
+    revalidatePath(`/accounting/invoices/${data.invoiceId}`);
+    return { ok: true, creditNoteId: result.creditNoteId };
+  } catch (e) {
+    if (e instanceof CreditNoteError) return { ok: false, error: e.message };
+    return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
+  }
+}
+
+const cancelCreditNoteSchema = z.object({
+  creditNoteId: z.string().min(1),
+  reason: z.string().min(3, "Give a reason for the cancellation."),
+});
+
+export async function cancelCreditNoteAction(input: z.infer<typeof cancelCreditNoteSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelCreditNoteSchema.parse(input);
+    await cancelCreditNote({ creditNoteId: data.creditNoteId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/credit-notes");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof CreditNoteError) return { ok: false, error: e.message };
     return fail(e);
   }
 }

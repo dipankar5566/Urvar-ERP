@@ -1,20 +1,30 @@
-// Phase 4a (unification roadmap) — ledger core read queries.
-import { and, count, desc, eq, inArray } from "drizzle-orm";
+// Phase 4a/4b (unification roadmap) — ledger core and sales-side read queries.
+import { and, count, desc, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
 import {
   crmAccountMappings,
+  crmCreditNotes,
   crmCustomers,
   crmFinancialPeriods,
   crmJournalEntries,
   crmJournalLines,
   crmLedgerAccounts,
+  crmOrderItems,
+  crmOrders,
+  crmReceiptAllocations,
+  crmReceipts,
+  crmSalesInvoiceItems,
+  crmSalesInvoices,
   crmTaxRates,
   crmUsers,
 } from "@/db/crm-schema";
+import { batchDispatches, batches } from "@/db/schema";
 import { validateAccountMappings } from "@/lib/accounting/account-map";
 import { requireCompany } from "@/lib/accounting/company";
 import { financialYearOf } from "@/lib/accounting/fiscal";
 import { profitAndLoss } from "@/lib/accounting/financial-reports";
+import { outstandingOnInvoice } from "@/lib/accounting/receipts";
+import { money, toAmountString } from "@/lib/accounting/money";
 
 export async function getChartOfAccounts() {
   const [accounts, lines, mappings, validation] = await Promise.all([
@@ -173,4 +183,197 @@ export async function getCustomerPartyOptions() {
 
 export async function getTaxRates() {
   return db.select().from(crmTaxRates).orderBy(crmTaxRates.hsnCode, desc(crmTaxRates.effectiveFrom));
+}
+
+// ============================================================
+// SALES INVOICING, RECEIPTS & CREDIT NOTES (Phase 4b)
+// ============================================================
+
+/** Orders with at least one line not yet fully invoiced, for the "Create Invoice" picker. */
+export async function getInvoiceableOrders() {
+  const orders = await db
+    .select({ id: crmOrders.id, orderNumber: crmOrders.orderNumber, status: crmOrders.status, totalAmount: crmOrders.totalAmount, orderedAt: crmOrders.orderedAt, customerName: crmCustomers.name })
+    .from(crmOrders)
+    .innerJoin(crmCustomers, eq(crmCustomers.id, crmOrders.customerId))
+    .where(ne(crmOrders.status, "CANCELLED"))
+    .orderBy(desc(crmOrders.orderedAt));
+
+  const items = await db.select({ orderId: crmOrderItems.orderId, quantity: crmOrderItems.quantity, quantityInvoiced: crmOrderItems.quantityInvoiced }).from(crmOrderItems);
+  const remainingByOrder = new Map<string, boolean>();
+  for (const i of items) {
+    if (money(i.quantity).greaterThan(money(i.quantityInvoiced))) remainingByOrder.set(i.orderId, true);
+  }
+
+  return orders.filter((o) => remainingByOrder.get(o.id));
+}
+
+/** Invoices raised against one order — the Order detail page's read-only link to its invoices. */
+export async function getInvoicesForOrder(orderId: string) {
+  return db
+    .select({ id: crmSalesInvoices.id, invoiceNumber: crmSalesInvoices.invoiceNumber, status: crmSalesInvoices.status, totalAmount: crmSalesInvoices.totalAmount, invoiceDate: crmSalesInvoices.invoiceDate })
+    .from(crmSalesInvoices)
+    .where(eq(crmSalesInvoices.orderId, orderId))
+    .orderBy(desc(crmSalesInvoices.invoiceDate));
+}
+
+const INVOICE_PAGE_SIZE = 50;
+
+export async function getSalesInvoices(page: number) {
+  const offset = (Math.max(1, page) - 1) * INVOICE_PAGE_SIZE;
+  const [rows, totalRow] = await Promise.all([
+    db
+      .select({
+        id: crmSalesInvoices.id,
+        invoiceNumber: crmSalesInvoices.invoiceNumber,
+        invoiceDate: crmSalesInvoices.invoiceDate,
+        status: crmSalesInvoices.status,
+        totalAmount: crmSalesInvoices.totalAmount,
+        customerName: crmCustomers.name,
+        orderNumber: crmOrders.orderNumber,
+      })
+      .from(crmSalesInvoices)
+      .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
+      .leftJoin(crmOrders, eq(crmOrders.id, crmSalesInvoices.orderId))
+      .orderBy(desc(crmSalesInvoices.invoiceDate), desc(crmSalesInvoices.invoiceNumber))
+      .limit(INVOICE_PAGE_SIZE)
+      .offset(offset),
+    db.select({ count: count() }).from(crmSalesInvoices),
+  ]);
+  return { invoices: rows, total: totalRow[0]?.count ?? 0, pageSize: INVOICE_PAGE_SIZE };
+}
+
+/**
+ * One invoice's full detail: items, the customer, the order it came from,
+ * receipts allocated against it, and any `batch_dispatches` rows whose
+ * `referenceNo` names this invoice — the roadmap's "optionally link
+ * invoices to batch_dispatches", done the same way the dispatch form
+ * already records a challan/invoice number: a loose text cross-reference,
+ * not a new FK (AGENTS.md's "schema changes are additive by default" — no
+ * reason to add one when the matching field already exists).
+ */
+export async function getSalesInvoiceDetail(invoiceId: string) {
+  const rows = await db
+    .select({ invoice: crmSalesInvoices, customerName: crmCustomers.name, customerNumber: crmCustomers.customerNumber, orderNumber: crmOrders.orderNumber })
+    .from(crmSalesInvoices)
+    .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
+    .leftJoin(crmOrders, eq(crmOrders.id, crmSalesInvoices.orderId))
+    .where(eq(crmSalesInvoices.id, invoiceId));
+  const row = rows[0];
+  if (!row) return null;
+
+  const items = await db.select().from(crmSalesInvoiceItems).where(eq(crmSalesInvoiceItems.invoiceId, invoiceId)).orderBy(crmSalesInvoiceItems.lineNumber);
+
+  const allocations = await db
+    .select({ id: crmReceiptAllocations.id, amount: crmReceiptAllocations.amount, receiptNumber: crmReceipts.receiptNumber, receiptDate: crmReceipts.receiptDate, receiptStatus: crmReceipts.status })
+    .from(crmReceiptAllocations)
+    .innerJoin(crmReceipts, eq(crmReceipts.id, crmReceiptAllocations.receiptId))
+    .where(eq(crmReceiptAllocations.invoiceId, invoiceId));
+
+  const creditNotes = await db.select({ id: crmCreditNotes.id, creditNoteNumber: crmCreditNotes.creditNoteNumber, noteDate: crmCreditNotes.noteDate, totalAmount: crmCreditNotes.totalAmount, cancelledAt: crmCreditNotes.cancelledAt }).from(crmCreditNotes).where(eq(crmCreditNotes.invoiceId, invoiceId));
+
+  const dispatches = await db
+    .select({ id: batchDispatches.id, batchNo: batches.batchNo, qty: batchDispatches.qty, uom: batchDispatches.uom, vehicleNo: batchDispatches.vehicleNo, createdAt: batchDispatches.createdAt })
+    .from(batchDispatches)
+    .innerJoin(batches, eq(batches.id, batchDispatches.batchId))
+    .where(eq(batchDispatches.referenceNo, row.invoice.invoiceNumber));
+
+  const outstanding = row.invoice.status === "CANCELLED" ? money(0) : await outstandingOnInvoice(invoiceId, db);
+
+  return {
+    invoice: row.invoice,
+    customerName: row.customerName,
+    customerNumber: row.customerNumber,
+    orderNumber: row.orderNumber,
+    items,
+    allocations,
+    creditNotes,
+    dispatches,
+    outstanding: toAmountString(outstanding),
+  };
+}
+
+export type SalesInvoiceDetail = NonNullable<Awaited<ReturnType<typeof getSalesInvoiceDetail>>>;
+
+/**
+ * A customer's open (unpaid or part-paid) invoices, oldest first, with each
+ * one's real outstanding balance — what the Record Receipt dialog offers to
+ * `autoAllocate()` against. Excludes the invoice the dialog was opened from
+ * when given, since that invoice is handled as the primary allocation.
+ */
+export async function getOpenInvoicesForCustomer(customerId: string) {
+  const rows = await db
+    .select({ id: crmSalesInvoices.id, invoiceNumber: crmSalesInvoices.invoiceNumber, invoiceDate: crmSalesInvoices.invoiceDate, totalAmount: crmSalesInvoices.totalAmount })
+    .from(crmSalesInvoices)
+    .where(and(eq(crmSalesInvoices.customerId, customerId), inArray(crmSalesInvoices.status, ["POSTED", "PARTIALLY_PAID"])))
+    .orderBy(crmSalesInvoices.invoiceDate);
+
+  const withOutstanding = await Promise.all(
+    rows.map(async (r) => ({ id: r.id, invoiceNumber: r.invoiceNumber, invoiceDate: r.invoiceDate, outstanding: toAmountString(await outstandingOnInvoice(r.id, db)) }))
+  );
+  return withOutstanding.filter((r) => Number(r.outstanding) > 0);
+}
+
+const RECEIPT_PAGE_SIZE = 50;
+
+export async function getReceipts(page: number) {
+  const offset = (Math.max(1, page) - 1) * RECEIPT_PAGE_SIZE;
+  const [rows, totalRow] = await Promise.all([
+    db
+      .select({
+        id: crmReceipts.id,
+        receiptNumber: crmReceipts.receiptNumber,
+        receiptDate: crmReceipts.receiptDate,
+        amount: crmReceipts.amount,
+        method: crmReceipts.method,
+        status: crmReceipts.status,
+        customerName: crmCustomers.name,
+        depositAccountCode: crmLedgerAccounts.code,
+        depositAccountName: crmLedgerAccounts.name,
+      })
+      .from(crmReceipts)
+      .innerJoin(crmCustomers, eq(crmCustomers.id, crmReceipts.customerId))
+      .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmReceipts.depositAccountId))
+      .orderBy(desc(crmReceipts.receiptDate), desc(crmReceipts.receiptNumber))
+      .limit(RECEIPT_PAGE_SIZE)
+      .offset(offset),
+    db.select({ count: count() }).from(crmReceipts),
+  ]);
+  return { receipts: rows, total: totalRow[0]?.count ?? 0, pageSize: RECEIPT_PAGE_SIZE };
+}
+
+/** Accounts a receipt may be deposited to: Cash on Hand (1110) or any account under Bank Accounts (1120). */
+export async function getDepositAccountOptions() {
+  const accounts = await db
+    .select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, parentId: crmLedgerAccounts.parentId })
+    .from(crmLedgerAccounts)
+    .where(and(eq(crmLedgerAccounts.isPostable, true), eq(crmLedgerAccounts.isActive, true)));
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  return accounts.filter((a) => a.code === "1110" || (a.parentId && byId.get(a.parentId)?.code === "1120")).sort((a, b) => a.code.localeCompare(b.code));
+}
+
+const CREDIT_NOTE_PAGE_SIZE = 50;
+
+export async function getCreditNotes(page: number) {
+  const offset = (Math.max(1, page) - 1) * CREDIT_NOTE_PAGE_SIZE;
+  const [rows, totalRow] = await Promise.all([
+    db
+      .select({
+        id: crmCreditNotes.id,
+        creditNoteNumber: crmCreditNotes.creditNoteNumber,
+        noteDate: crmCreditNotes.noteDate,
+        reason: crmCreditNotes.reason,
+        totalAmount: crmCreditNotes.totalAmount,
+        cancelledAt: crmCreditNotes.cancelledAt,
+        customerName: crmCustomers.name,
+        invoiceNumber: crmSalesInvoices.invoiceNumber,
+      })
+      .from(crmCreditNotes)
+      .innerJoin(crmCustomers, eq(crmCustomers.id, crmCreditNotes.customerId))
+      .leftJoin(crmSalesInvoices, eq(crmSalesInvoices.id, crmCreditNotes.invoiceId))
+      .orderBy(desc(crmCreditNotes.noteDate), desc(crmCreditNotes.creditNoteNumber))
+      .limit(CREDIT_NOTE_PAGE_SIZE)
+      .offset(offset),
+    db.select({ count: count() }).from(crmCreditNotes),
+  ]);
+  return { creditNotes: rows, total: totalRow[0]?.count ?? 0, pageSize: CREDIT_NOTE_PAGE_SIZE };
 }

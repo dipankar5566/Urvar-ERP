@@ -32,6 +32,9 @@ import {
   BookText,
   CalendarRange,
   Percent,
+  Receipt,
+  Wallet,
+  FileMinus2,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
@@ -66,6 +69,9 @@ const NAV = [
   { href: "/accounting/journal", label: "Journal", icon: BookText, capability: "accounts" as Capability },
   { href: "/accounting/periods", label: "Periods", icon: CalendarRange, capability: "accounts" as Capability },
   { href: "/accounting/tax-rates", label: "Tax Rates", icon: Percent, capability: "accounts" as Capability },
+  { href: "/accounting/invoices", label: "Sales Invoices", icon: Receipt, capability: "accounts" as Capability },
+  { href: "/accounting/receipts", label: "Receipts", icon: Wallet, capability: "accounts" as Capability },
+  { href: "/accounting/credit-notes", label: "Credit Notes", icon: FileMinus2, capability: "accounts" as Capability },
   { href: "/masters", label: "Masters", icon: Settings2, adminOnly: true },
 ];
 

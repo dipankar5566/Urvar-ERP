@@ -2,7 +2,8 @@
 import { randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 import { db, type Tx } from "@/db";
-import { crmUsers, crmLedgerAccounts, crmFinancialPeriods, crmTaxRates } from "@/db/crm-schema";
+import { crmUsers, crmLedgerAccounts, crmFinancialPeriods, crmTaxRates, crmCustomers, crmProducts, crmOrders, crmOrderItems } from "@/db/crm-schema";
+import { money, type MoneyInput } from "@/lib/accounting/money";
 
 /**
  * Run a test body inside a transaction that is ALWAYS rolled back.
@@ -96,4 +97,96 @@ export async function ensureVerifiedTaxRate(tx: Tx, hsnCode: string, ratePercent
     createdAt: now,
     updatedAt: now,
   });
+}
+
+/** A throwaway crm.Customer row — Phase 4b tests (invoicing/receipts/credit-notes/receivables). */
+export async function testCustomer(tx: Tx, overrides: { state?: string; district?: string } = {}): Promise<{ id: string; state: string; district: string }> {
+  const id = randomUUID();
+  const state = overrides.state ?? "West Bengal";
+  const district = overrides.district ?? "Kolkata";
+  const now = new Date().toISOString();
+  await tx.insert(crmCustomers).values({
+    id,
+    customerNumber: `TEST-CUST-${randomUUID()}`,
+    name: "Test Customer",
+    customerType: "B2B_RETAILER",
+    phone: "9999999999",
+    state,
+    district,
+    outstandingAmount: "0.00",
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return { id, state, district };
+}
+
+/** A throwaway crm.Product row. HSN defaults to null — tests opt in to a value for pricing. */
+export async function testProduct(tx: Tx, overrides: { hsnCode?: string | null } = {}): Promise<{ id: string }> {
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  await tx.insert(crmProducts).values({
+    id,
+    sku: `TEST-SKU-${randomUUID()}`,
+    name: "Test Product",
+    category: "VERMICOMPOST",
+    hsnCode: overrides.hsnCode ?? null,
+    unit: "kg",
+    mrp: "100.00",
+    gstPercent: "5.00",
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return { id };
+}
+
+/**
+ * A throwaway crm.Order with a single crm.OrderItem line — the fixture
+ * `createInvoiceFromOrder` tests start from. Order state/district are copied
+ * from the customer, same as the real order-creation flow.
+ */
+export async function testOrderWithLine(
+  tx: Tx,
+  args: { userId: string; customerId: string; productId: string; quantity?: MoneyInput; unitPrice?: MoneyInput; description?: string }
+): Promise<{ id: string; items: { id: string }[] }> {
+  const customerRows = await tx.select({ state: crmCustomers.state, district: crmCustomers.district }).from(crmCustomers).where(eq(crmCustomers.id, args.customerId));
+  const customer = customerRows[0];
+  if (!customer) throw new Error("testOrderWithLine: customer not found.");
+
+  const quantity = money(args.quantity ?? 10);
+  const unitPrice = money(args.unitPrice ?? 100);
+  const lineTotal = quantity.times(unitPrice);
+  const orderId = randomUUID();
+  const itemId = randomUUID();
+  const now = new Date().toISOString();
+
+  await tx.insert(crmOrders).values({
+    id: orderId,
+    orderNumber: `TEST-ORD-${randomUUID()}`,
+    customerId: args.customerId,
+    totalAmount: lineTotal.toFixed(2),
+    status: "CONFIRMED",
+    paymentStatus: "PENDING",
+    state: customer.state,
+    district: customer.district,
+    orderedAt: now,
+    createdById: args.userId,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  await tx.insert(crmOrderItems).values({
+    id: itemId,
+    orderId,
+    productId: args.productId,
+    description: args.description ?? "Test line",
+    quantity: quantity.toFixed(2),
+    unitPrice: unitPrice.toFixed(2),
+    lineTotal: lineTotal.toFixed(2),
+    quantityInvoiced: "0.00",
+    lineNumber: 1,
+  });
+
+  return { id: orderId, items: [{ id: itemId }] };
 }

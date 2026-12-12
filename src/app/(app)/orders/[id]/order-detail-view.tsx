@@ -14,12 +14,22 @@ import { updateOrderStatus } from "@/modules/quotations/actions";
 import { ORDER_STATUSES, PAYMENT_STATUSES } from "@/modules/quotations/types";
 import { ORDER_STATUS_LABELS, ORDER_STATUS_VARIANT, PAYMENT_STATUS_LABELS, PAYMENT_STATUS_VARIANT } from "@/modules/quotations/badges";
 import type { OrderDetail } from "@/modules/quotations/queries";
+import type { getInvoicesForOrder } from "@/modules/accounting/queries";
+import { INVOICE_STATUS_VARIANT } from "@/modules/accounting/badges";
 
 function money(v: string): string {
   return fmtMoney(Number(v));
 }
 
-export function OrderDetailView({ detail, hasCrmIdentity }: { detail: OrderDetail; hasCrmIdentity: boolean }) {
+export function OrderDetailView({
+  detail,
+  hasCrmIdentity,
+  invoices,
+}: {
+  detail: OrderDetail;
+  hasCrmIdentity: boolean;
+  invoices: Awaited<ReturnType<typeof getInvoicesForOrder>>;
+}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const { order, customerName, customerNumber, quotationNumber, items } = detail;
@@ -89,6 +99,23 @@ export function OrderDetailView({ detail, hasCrmIdentity }: { detail: OrderDetai
       </Table>
 
       <div className="mt-4 ml-auto w-48 border-t pt-2 text-right text-sm font-semibold">Total: {money(order.totalAmount)}</div>
+
+      {invoices.length > 0 && (
+        <div className="mt-6">
+          <h2 className="mb-2 text-sm font-semibold text-muted-foreground">Invoices</h2>
+          <div className="space-y-1">
+            {invoices.map((inv) => (
+              <Link key={inv.id} href={`/accounting/invoices/${inv.id}`} className="flex items-center justify-between rounded-md border px-3 py-2 text-sm hover:bg-muted/50">
+                <span className="font-mono">{inv.invoiceNumber}</span>
+                <span className="flex items-center gap-2">
+                  <span className="text-muted-foreground">{money(inv.totalAmount)}</span>
+                  <Badge variant={INVOICE_STATUS_VARIANT[inv.status] ?? "secondary"}>{inv.status.replaceAll("_", " ")}</Badge>
+                </span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
 
       {hasCrmIdentity && (
         <div className="mt-6 grid grid-cols-2 gap-4 sm:w-96">

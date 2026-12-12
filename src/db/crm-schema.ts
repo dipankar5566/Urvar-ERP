@@ -214,13 +214,35 @@ export const crmNotifications = crmSchema.table("Notification", {
 
 // Minimal projection of crm."Product" — CRM's SKU-level catalog (price/GST/
 // pack size), distinct from ERP's own coarser `public.products` (Phase 3a
-// links the two one-way via this table's nullable productId, not mirrored
-// here since nothing in the quotation/order flow needs to read it back).
+// links the two one-way via this table's nullable productId, read by
+// production-handoff.ts's createProductionRequestsFromOrder() — a live
+// quotation-accept path, not mirrored elsewhere since nothing else in the
+// quotation/order flow needs to read it back).
+//
+// KNOWN LIVE BUG, found while porting Phase 4b tests (2026-12-12): a direct
+// psql check of production (urvar_erp_dev) shows crm."Product" has NO
+// "productId" column — scripts/phase3a-link-products.mjs, which adds it,
+// was apparently never actually run there. Every SELECT through this Drizzle
+// table (which always lists every declared column) therefore currently
+// fails against production with "column productId does not exist",
+// including createProductionRequestsFromOrder's join — i.e. every quotation
+// acceptance. Left declared as-is here because removing it only hides the
+// mismatch from Drizzle while leaving production-handoff.ts broken; the
+// real fix is to actually run that migration against production, which is
+// outside a test-porting task's scope to do unilaterally. Flagged for the
+// orchestrating session/user instead. The scratch test clone needed the
+// same ALTER applied by hand so tests reflect the schema this file (and
+// production-handoff.ts) already assume.
 export const crmProducts = crmSchema.table("Product", {
   id: text("id").primaryKey(),
   sku: text("sku").notNull(),
   name: text("name").notNull(),
   category: crmProductCategory("category").notNull(),
+  // Phase 4b: invoicing.ts's prepareLine() needs this to resolve a verified
+  // TaxRate. Nullable on the live row — a product without one cannot be
+  // invoiced until an accountant fills it in (see tax.ts's refusal-to-guess
+  // rule), not defaulted here.
+  hsnCode: text("hsnCode"),
   unit: text("unit").notNull(),
   mrp: numeric("mrp", { precision: 12, scale: 2 }).notNull(),
   dealerPrice: numeric("dealerPrice", { precision: 12, scale: 2 }),
@@ -231,6 +253,13 @@ export const crmProducts = crmSchema.table("Product", {
   // SKU's ERP public.products row (one ERP product -> many CRM SKUs). Null
   // for any CRM SKU not yet mapped by hand.
   productId: integer("productId"),
+  // Prisma's @updatedAt — set in the app, not the database (no DB default),
+  // same two-id-space-style caveat as everywhere else in this file: any
+  // insert from ERP code must supply it explicitly. createdAt does have a
+  // DB default (CURRENT_TIMESTAMP) but is declared too, for the same reason
+  // every other table here declares both explicitly.
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
 });
 
 export const crmQuotations = crmSchema.table("Quotation", {
@@ -554,4 +583,184 @@ export const crmTaxRates = crmSchema.table("TaxRate", {
   verifiedNote: text("verifiedNote"),
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
   updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// ============================================================
+// SALES INVOICING, RECEIPTS & CREDIT NOTES (unification roadmap Phase 4b)
+//
+// Real, live production data — confirmed directly against the database
+// before writing any of this (2026-12-12): 13 SalesInvoice rows (13 items),
+// 2 Receipt rows (2 allocations), 0 CreditNote rows. Every column/enum here
+// is transcribed 1:1 from crm.SalesInvoice/SalesInvoiceItem/Receipt/
+// ReceiptAllocation/CreditNote/CreditNoteItem as they exist live, not from
+// Prisma's schema.prisma (which only documents CRM's own app-side
+// defaults/relations, not the DB itself).
+// ============================================================
+
+export const crmSalesInvoiceStatus = crmSchema.enum("SalesInvoiceStatus", [
+  "DRAFT", "POSTED", "PARTIALLY_PAID", "PAID", "CANCELLED",
+]);
+export const crmPaymentMethod = crmSchema.enum("PaymentMethod", [
+  "CASH", "BANK_TRANSFER", "UPI", "CHEQUE", "CARD", "OTHER",
+]);
+export const crmReceiptStatus = crmSchema.enum("ReceiptStatus", ["POSTED", "CANCELLED"]);
+export const crmCreditNoteReason = crmSchema.enum("CreditNoteReason", [
+  "SALES_RETURN", "RATE_DIFFERENCE", "SHORTAGE", "POST_SALE_DISCOUNT", "CANCELLATION", "OTHER",
+]);
+
+// A GST tax invoice. placeOfSupply/isInterState/customerGstin/sellerGstin/
+// sellerState are a snapshot taken at issue time — never re-derived later
+// even if the customer's state changes afterward. isOpeningItem marks a
+// Vyapar-migration opening balance (posts to Opening Balance Equity,
+// excluded from GST output registers) — Phase 4b writes none of these,
+// they predate this port.
+export const crmSalesInvoices = crmSchema.table("SalesInvoice", {
+  id: text("id").primaryKey(),
+  invoiceNumber: text("invoiceNumber").notNull(),
+  companyId: text("companyId").notNull(),
+  customerId: text("customerId").notNull(),
+  orderId: text("orderId"),
+  quotationId: text("quotationId"),
+  invoiceDate: timestamp("invoiceDate", { mode: "string" }).notNull(),
+  dueDate: timestamp("dueDate", { mode: "string" }),
+  placeOfSupply: text("placeOfSupply").notNull(),
+  isInterState: boolean("isInterState").notNull(),
+  customerGstin: text("customerGstin"),
+  sellerGstin: text("sellerGstin"),
+  sellerState: text("sellerState").notNull(),
+  reverseCharge: boolean("reverseCharge").notNull(),
+  subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
+  discountAmount: numeric("discountAmount", { precision: 14, scale: 2 }).notNull(),
+  freightAmount: numeric("freightAmount", { precision: 12, scale: 2 }).notNull(),
+  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
+  roundOff: numeric("roundOff", { precision: 6, scale: 2 }).notNull(),
+  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
+  status: crmSalesInvoiceStatus("status").notNull(),
+  isOpeningItem: boolean("isOpeningItem").notNull(),
+  notes: text("notes"),
+  termsAndConditions: text("termsAndConditions"),
+  postedEntryId: text("postedEntryId"),
+  postedAt: timestamp("postedAt", { mode: "string" }),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// estimatedUnitCost/estimatedCostAmount: informational-only margin snapshot,
+// never posted to the ledger. ERP's port always leaves these null for now —
+// real weighted-average costing (weightedAverageCost in CRM's costing.ts)
+// depends on PurchaseInvoice, which doesn't exist here until Phase 4c/4e.
+export const crmSalesInvoiceItems = crmSchema.table("SalesInvoiceItem", {
+  id: text("id").primaryKey(),
+  invoiceId: text("invoiceId").notNull(),
+  productId: text("productId"),
+  description: text("description").notNull(),
+  hsnCode: text("hsnCode"),
+  unit: text("unit").notNull(),
+  quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
+  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
+  discountPercent: numeric("discountPercent", { precision: 5, scale: 2 }).notNull(),
+  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }).notNull(),
+  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }).notNull(),
+  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
+  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
+  lineNumber: integer("lineNumber").notNull(),
+  estimatedCostAmount: numeric("estimatedCostAmount", { precision: 14, scale: 2 }),
+  estimatedUnitCost: numeric("estimatedUnitCost", { precision: 14, scale: 4 }),
+  quantityCredited: numeric("quantityCredited", { precision: 12, scale: 2 }).notNull(),
+});
+
+// Money received, not tied to one invoice — allocated afterward across
+// invoices via crmReceiptAllocations; any unallocated remainder becomes an
+// advance (ADVANCE_FROM_CUSTOMER). tdsDeducted (Vyapar parity): withheld TDS
+// settles an allocation like cash does, so `amount + tdsDeducted` is the
+// real cap on what can be allocated. CHEQUE stays a valid method value here,
+// but the special "hold in UNDEPOSITED_CHEQUES" workflow (cheques.ts in CRM)
+// is Phase 4d scope and deliberately not ported — deposit-account validation
+// only accepts Cash on Hand or an account under Bank Accounts.
+export const crmReceipts = crmSchema.table("Receipt", {
+  id: text("id").primaryKey(),
+  receiptNumber: text("receiptNumber").notNull(),
+  companyId: text("companyId").notNull(),
+  customerId: text("customerId").notNull(),
+  receiptDate: timestamp("receiptDate", { mode: "string" }).notNull(),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  method: crmPaymentMethod("method").notNull(),
+  reference: text("reference"),
+  depositAccountId: text("depositAccountId").notNull(),
+  status: crmReceiptStatus("status").notNull(),
+  notes: text("notes"),
+  postedEntryId: text("postedEntryId"),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  tdsDeducted: numeric("tdsDeducted", { precision: 14, scale: 2 }).notNull(),
+});
+
+// Unique per (receiptId, invoiceId) pair — enforced in code (recordReceipt),
+// not a DB constraint, same as every other invariant in this codebase.
+export const crmReceiptAllocations = crmSchema.table("ReceiptAllocation", {
+  id: text("id").primaryKey(),
+  receiptId: text("receiptId").notNull(),
+  invoiceId: text("invoiceId").notNull(),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+// Adjusts a posted invoice without editing/deleting it (a GST requirement).
+// Prices proportionally from the ORIGINAL invoice line's already-frozen
+// priced amounts — never re-resolved from the current TaxRate, since the
+// original supply's tax rate must be preserved even if the rate master has
+// since changed.
+export const crmCreditNotes = crmSchema.table("CreditNote", {
+  id: text("id").primaryKey(),
+  creditNoteNumber: text("creditNoteNumber").notNull(),
+  companyId: text("companyId").notNull(),
+  customerId: text("customerId").notNull(),
+  invoiceId: text("invoiceId"),
+  noteDate: timestamp("noteDate", { mode: "string" }).notNull(),
+  reason: crmCreditNoteReason("reason").notNull(),
+  narration: text("narration"),
+  placeOfSupply: text("placeOfSupply").notNull(),
+  isInterState: boolean("isInterState").notNull(),
+  subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
+  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
+  roundOff: numeric("roundOff", { precision: 6, scale: 2 }).notNull(),
+  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
+  postedEntryId: text("postedEntryId"),
+  postedAt: timestamp("postedAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+});
+
+export const crmCreditNoteItems = crmSchema.table("CreditNoteItem", {
+  id: text("id").primaryKey(),
+  creditNoteId: text("creditNoteId").notNull(),
+  productId: text("productId"),
+  description: text("description").notNull(),
+  hsnCode: text("hsnCode"),
+  unit: text("unit").notNull(),
+  quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
+  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
+  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }).notNull(),
+  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }).notNull(),
+  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
+  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
+  lineNumber: integer("lineNumber").notNull(),
 });
