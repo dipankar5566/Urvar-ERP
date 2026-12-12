@@ -8,22 +8,30 @@ import {
   crmCheques,
   crmCreditNotes,
   crmCustomers,
+  crmDepreciationEntries,
   crmExpenseItems,
   crmExpenses,
   crmFinancialPeriods,
+  crmFixedAssets,
   crmJournalEntries,
   crmJournalLines,
   crmLedgerAccounts,
+  crmLoanRepayments,
+  crmLoans,
+  crmLoanTransactions,
   crmOrderItems,
   crmOrders,
   crmOtherIncome,
   crmOtherIncomeItems,
+  crmProducts,
   crmPurchaseInvoiceItems,
   crmPurchaseInvoices,
   crmReceiptAllocations,
   crmReceipts,
   crmSalesInvoiceItems,
   crmSalesInvoices,
+  crmStockValuationLines,
+  crmStockValuations,
   crmSuppliers,
   crmSupplierPaymentAllocations,
   crmSupplierPayments,
@@ -37,6 +45,8 @@ import { financialYearOf } from "@/lib/accounting/fiscal";
 import { profitAndLoss } from "@/lib/accounting/financial-reports";
 import { outstandingOnInvoice } from "@/lib/accounting/receipts";
 import { outstandingOnPurchaseInvoice } from "@/lib/accounting/supplier-payments";
+import { outstandingPrincipal } from "@/lib/accounting/loans";
+import { accumulatedDepreciation } from "@/lib/accounting/fixed-assets";
 import { money, toAmountString } from "@/lib/accounting/money";
 
 export async function getChartOfAccounts() {
@@ -757,3 +767,146 @@ export async function getCashBankTransactions(page: number) {
   ]);
   return { transactions: rows, total: totalRow[0]?.count ?? 0, pageSize: CASH_BANK_PAGE_SIZE };
 }
+
+// ---------- Loans (Phase 4e) ----------
+
+export async function getLoans() {
+  const rows = await db
+    .select({ loan: crmLoans, loanAccountCode: crmLedgerAccounts.code, loanAccountName: crmLedgerAccounts.name })
+    .from(crmLoans)
+    .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmLoans.loanAccountId))
+    .orderBy(desc(crmLoans.startDate));
+
+  const withBalances = await Promise.all(
+    rows.map(async (r) => ({ ...r, outstanding: toAmountString(await outstandingPrincipal(r.loan.id, db)) })),
+  );
+  return withBalances;
+}
+
+export async function getLoanDetail(loanId: string) {
+  const rows = await db
+    .select({ loan: crmLoans, loanAccountCode: crmLedgerAccounts.code, loanAccountName: crmLedgerAccounts.name })
+    .from(crmLoans)
+    .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmLoans.loanAccountId))
+    .where(eq(crmLoans.id, loanId));
+  const row = rows[0];
+  if (!row) return null;
+
+  const [repayments, transactions, outstanding] = await Promise.all([
+    db.select().from(crmLoanRepayments).where(eq(crmLoanRepayments.loanId, loanId)).orderBy(crmLoanRepayments.installmentNumber),
+    db.select().from(crmLoanTransactions).where(eq(crmLoanTransactions.loanId, loanId)).orderBy(desc(crmLoanTransactions.txnDate)),
+    outstandingPrincipal(loanId, db),
+  ]);
+
+  return { ...row, repayments, transactions, outstanding: toAmountString(outstanding) };
+}
+
+export type LoanDetail = NonNullable<Awaited<ReturnType<typeof getLoanDetail>>>;
+
+// A new loan's "disbursed to" / repayment "paid from" pickers reuse the
+// existing getDepositAccountOptions()/getPaymentAccountOptions() — a loan
+// always moves cash/bank, never a purpose-built picker of its own.
+
+// ---------- Fixed assets (Phase 4e) ----------
+
+/** Postable ASSET accounts under 1210/1220/1230 — the fixed-asset category picker. */
+export async function getFixedAssetCategoryAccounts() {
+  const allAccounts = await db.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, parentId: crmLedgerAccounts.parentId, isPostable: crmLedgerAccounts.isPostable, isActive: crmLedgerAccounts.isActive }).from(crmLedgerAccounts);
+  const byId = new Map(allAccounts.map((a) => [a.id, a]));
+  const categoryParentCodes = new Set(["1210", "1220", "1230"]);
+  return allAccounts
+    .filter((a) => a.isPostable && a.isActive && a.parentId && categoryParentCodes.has(byId.get(a.parentId)?.code ?? ""))
+    .sort((a, b) => a.code.localeCompare(b.code));
+}
+
+export async function getFixedAssets() {
+  const rows = await db
+    .select({ asset: crmFixedAssets, categoryCode: crmLedgerAccounts.code, categoryName: crmLedgerAccounts.name })
+    .from(crmFixedAssets)
+    .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmFixedAssets.assetAccountId))
+    .orderBy(desc(crmFixedAssets.purchaseDate));
+
+  return Promise.all(
+    rows.map(async (r) => ({
+      ...r,
+      accumulatedDepreciation: toAmountString(await accumulatedDepreciation(r.asset.id, db)),
+    })),
+  );
+}
+
+export async function getFixedAssetDetail(fixedAssetId: string) {
+  const rows = await db
+    .select({ asset: crmFixedAssets, categoryCode: crmLedgerAccounts.code, categoryName: crmLedgerAccounts.name })
+    .from(crmFixedAssets)
+    .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmFixedAssets.assetAccountId))
+    .where(eq(crmFixedAssets.id, fixedAssetId));
+  const row = rows[0];
+  if (!row) return null;
+
+  const [depreciationEntries, accumulated] = await Promise.all([
+    db.select().from(crmDepreciationEntries).where(eq(crmDepreciationEntries.fixedAssetId, fixedAssetId)).orderBy(crmDepreciationEntries.financialYear),
+    accumulatedDepreciation(fixedAssetId, db),
+  ]);
+
+  return { ...row, depreciationEntries, accumulatedDepreciation: toAmountString(accumulated) };
+}
+
+export type FixedAssetDetail = NonNullable<Awaited<ReturnType<typeof getFixedAssetDetail>>>;
+
+/** Purchase invoices eligible to back a new fixed asset (posted, not already linked to one). */
+export async function getCapitalizablePurchaseInvoices() {
+  const [invoices, links] = await Promise.all([
+    db
+      .select({ id: crmPurchaseInvoices.id, invoiceNumber: crmPurchaseInvoices.invoiceNumber, subtotal: crmPurchaseInvoices.subtotal, status: crmPurchaseInvoices.status })
+      .from(crmPurchaseInvoices)
+      .where(inArray(crmPurchaseInvoices.status, ["POSTED", "PARTIALLY_PAID", "PAID"])),
+    db.select({ sourcePurchaseInvoiceId: crmFixedAssets.sourcePurchaseInvoiceId }).from(crmFixedAssets),
+  ]);
+  const linkedIds = new Set(links.map((l) => l.sourcePurchaseInvoiceId).filter((id): id is string => id !== null));
+  return invoices.filter((i) => !linkedIds.has(i.id));
+}
+
+// ---------- Stock valuation (Phase 4e) ----------
+
+/** Financial periods with no stock valuation yet — for the "create a valuation" form. */
+export async function getLinkableFinancialPeriods() {
+  const [periods, valuations] = await Promise.all([
+    db.select({ id: crmFinancialPeriods.id, label: crmFinancialPeriods.label, startDate: crmFinancialPeriods.startDate, endDate: crmFinancialPeriods.endDate }).from(crmFinancialPeriods).orderBy(desc(crmFinancialPeriods.startDate)),
+    db.select({ periodId: crmStockValuations.periodId }).from(crmStockValuations),
+  ]);
+  const taken = new Set(valuations.map((v) => v.periodId));
+  return periods.filter((p) => !taken.has(p.id));
+}
+
+/** Every crm.Product, with whether it's linked to an ERP item (quantity will auto-derive) — for the stock-valuation line picker. */
+export async function getValuableProducts() {
+  return db.select({ id: crmProducts.id, sku: crmProducts.sku, name: crmProducts.name, linkedToErp: crmProducts.productId }).from(crmProducts).where(eq(crmProducts.isActive, true)).orderBy(crmProducts.name);
+}
+
+export async function getStockValuations() {
+  return db
+    .select({ valuation: crmStockValuations, periodLabel: crmFinancialPeriods.label })
+    .from(crmStockValuations)
+    .innerJoin(crmFinancialPeriods, eq(crmFinancialPeriods.id, crmStockValuations.periodId))
+    .orderBy(desc(crmFinancialPeriods.startDate));
+}
+
+export async function getStockValuationDetail(valuationId: string) {
+  const rows = await db
+    .select({ valuation: crmStockValuations, periodLabel: crmFinancialPeriods.label })
+    .from(crmStockValuations)
+    .innerJoin(crmFinancialPeriods, eq(crmFinancialPeriods.id, crmStockValuations.periodId))
+    .where(eq(crmStockValuations.id, valuationId));
+  const row = rows[0];
+  if (!row) return null;
+
+  const lineRows = await db
+    .select({ line: crmStockValuationLines, productSku: crmProducts.sku, productName: crmProducts.name })
+    .from(crmStockValuationLines)
+    .innerJoin(crmProducts, eq(crmProducts.id, crmStockValuationLines.productId))
+    .where(eq(crmStockValuationLines.valuationId, valuationId));
+
+  return { ...row, lines: lineRows };
+}
+
+export type StockValuationDetail = NonNullable<Awaited<ReturnType<typeof getStockValuationDetail>>>;

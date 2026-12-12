@@ -25,6 +25,9 @@ import { createCreditNote, cancelCreditNote, CreditNoteError } from "@/lib/accou
 import { createPurchaseInvoice, postPurchaseInvoice, cancelPurchaseInvoice, PurchaseInvoicingError } from "@/lib/accounting/purchase-invoicing";
 import { recordSupplierPayment, cancelSupplierPayment, SupplierPaymentError } from "@/lib/accounting/supplier-payments";
 import { createExpense, approveExpense, rejectExpense, cancelExpense, ExpenseError } from "@/lib/accounting/expenses";
+import { createLoan, recordLoanRepayment, cancelLoanRepayment, cancelLoan, recordLoanFee, recordLoanTopUp, cancelLoanTransaction, LoanError } from "@/lib/accounting/loans";
+import { createFixedAsset, postDepreciation, disposeFixedAsset, cancelDepreciationEntry, cancelFixedAsset, FixedAssetError } from "@/lib/accounting/fixed-assets";
+import { createStockValuation, deleteStockValuationDraft, postStockValuation, cancelStockValuation, StockValuationError } from "@/lib/accounting/stock-valuation";
 import { createOtherIncome, approveOtherIncome, rejectOtherIncome, cancelOtherIncome, OtherIncomeError } from "@/lib/accounting/other-income";
 import { createBankAccount, updateBankAccountDetails, changeOpeningBalance, setBankAccountActive, BankAccountError } from "@/lib/accounting/bank-accounts";
 import { transferCheque, reopenCheque, ChequeError } from "@/lib/accounting/cheques";
@@ -1262,6 +1265,378 @@ export async function createTransactionFromStatementLineAction(input: z.infer<ty
     return { ok: true };
   } catch (e) {
     if (e instanceof ReconciliationError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+// ---------- Loans (Phase 4e) ----------
+
+const createLoanSchema = z.object({
+  lenderName: z.string().min(1),
+  lenderReference: z.string().optional(),
+  disbursedToAccountId: z.string().min(1),
+  principal: z.coerce.number().positive(),
+  annualRatePercent: z.coerce.number().min(0),
+  tenureMonths: z.coerce.number().int().positive(),
+  startDate: z.string().min(1),
+  emiAmount: z.coerce.number().positive(),
+  notes: z.string().optional(),
+});
+
+export async function createLoanAction(input: z.infer<typeof createLoanSchema>): Promise<{ ok: true; loanId: string } | { ok: false; error: string }> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = createLoanSchema.parse(input);
+    const result = await createLoan({
+      lenderName: data.lenderName,
+      lenderReference: data.lenderReference || null,
+      disbursedToAccountId: data.disbursedToAccountId,
+      principal: data.principal,
+      annualRatePercent: data.annualRatePercent,
+      tenureMonths: data.tenureMonths,
+      startDate: new Date(data.startDate),
+      emiAmount: data.emiAmount,
+      notes: data.notes || null,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath("/accounting/loans");
+    return { ok: true, loanId: result.loanId };
+  } catch (e) {
+    if (e instanceof LoanError) return { ok: false, error: e.message };
+    return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
+  }
+}
+
+const recordLoanRepaymentSchema = z.object({
+  loanId: z.string().min(1),
+  installmentNumber: z.coerce.number().int().positive(),
+  paidDate: z.string().min(1),
+  paidFromAccountId: z.string().min(1),
+});
+
+export async function recordLoanRepaymentAction(input: z.infer<typeof recordLoanRepaymentSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = recordLoanRepaymentSchema.parse(input);
+    await recordLoanRepayment({
+      loanId: data.loanId,
+      installmentNumber: data.installmentNumber,
+      paidDate: new Date(data.paidDate),
+      paidFromAccountId: data.paidFromAccountId,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath(`/accounting/loans/${data.loanId}`);
+    revalidatePath("/accounting/journal");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof LoanError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const cancelLoanRepaymentSchema = z.object({ repaymentId: z.string().min(1), loanId: z.string().min(1), reason: z.string().min(3, "Give a reason.") });
+
+export async function cancelLoanRepaymentAction(input: z.infer<typeof cancelLoanRepaymentSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelLoanRepaymentSchema.parse(input);
+    await cancelLoanRepayment({ repaymentId: data.repaymentId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath(`/accounting/loans/${data.loanId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof LoanError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const recordLoanFeeSchema = z.object({
+  loanId: z.string().min(1),
+  type: z.enum(["PROCESSING_FEE", "CHARGES"]),
+  txnDate: z.string().min(1),
+  amount: z.coerce.number().positive(),
+  paymentAccountId: z.string().min(1),
+  notes: z.string().optional(),
+});
+
+export async function recordLoanFeeAction(input: z.infer<typeof recordLoanFeeSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = recordLoanFeeSchema.parse(input);
+    await recordLoanFee({
+      loanId: data.loanId,
+      type: data.type,
+      txnDate: new Date(data.txnDate),
+      amount: data.amount,
+      paymentAccountId: data.paymentAccountId,
+      notes: data.notes || null,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath(`/accounting/loans/${data.loanId}`);
+    revalidatePath("/accounting/journal");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof LoanError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const recordLoanTopUpSchema = z.object({
+  loanId: z.string().min(1),
+  txnDate: z.string().min(1),
+  amount: z.coerce.number().positive(),
+  receivingAccountId: z.string().min(1),
+  notes: z.string().optional(),
+});
+
+export async function recordLoanTopUpAction(input: z.infer<typeof recordLoanTopUpSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = recordLoanTopUpSchema.parse(input);
+    await recordLoanTopUp({
+      loanId: data.loanId,
+      txnDate: new Date(data.txnDate),
+      amount: data.amount,
+      receivingAccountId: data.receivingAccountId,
+      notes: data.notes || null,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath(`/accounting/loans/${data.loanId}`);
+    revalidatePath("/accounting/journal");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof LoanError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const cancelLoanTransactionSchema = z.object({ loanTransactionId: z.string().min(1), loanId: z.string().min(1), reason: z.string().min(3, "Give a reason.") });
+
+export async function cancelLoanTransactionAction(input: z.infer<typeof cancelLoanTransactionSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelLoanTransactionSchema.parse(input);
+    await cancelLoanTransaction({ loanTransactionId: data.loanTransactionId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath(`/accounting/loans/${data.loanId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof LoanError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const cancelLoanSchema = z.object({ loanId: z.string().min(1), reason: z.string().min(3, "Give a reason for the cancellation.") });
+
+export async function cancelLoanAction(input: z.infer<typeof cancelLoanSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelLoanSchema.parse(input);
+    await cancelLoan({ loanId: data.loanId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/loans");
+    revalidatePath(`/accounting/loans/${data.loanId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof LoanError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+// ---------- Fixed assets (Phase 4e) ----------
+
+const createFixedAssetSchema = z
+  .object({
+    name: z.string().min(1),
+    assetAccountId: z.string().min(1),
+    purchaseDate: z.string().min(1),
+    cost: z.coerce.number().positive(),
+    depreciationRatePercent: z.coerce.number().min(0).max(100),
+    salvageValue: z.coerce.number().min(0).optional(),
+    paidFromAccountId: z.string().optional(),
+    sourcePurchaseInvoiceId: z.string().optional(),
+  })
+  .refine((d) => !!d.paidFromAccountId !== !!d.sourcePurchaseInvoiceId, { message: "Provide exactly one of a payment account or a source purchase invoice." });
+
+export async function createFixedAssetAction(input: z.infer<typeof createFixedAssetSchema>): Promise<{ ok: true; fixedAssetId: string } | { ok: false; error: string }> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = createFixedAssetSchema.parse(input);
+    const result = await createFixedAsset({
+      name: data.name,
+      assetAccountId: data.assetAccountId,
+      purchaseDate: new Date(data.purchaseDate),
+      cost: data.cost,
+      depreciationRatePercent: data.depreciationRatePercent,
+      salvageValue: data.salvageValue,
+      paidFromAccountId: data.paidFromAccountId,
+      sourcePurchaseInvoiceId: data.sourcePurchaseInvoiceId,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath("/accounting/fixed-assets");
+    return { ok: true, fixedAssetId: result.fixedAssetId };
+  } catch (e) {
+    if (e instanceof FixedAssetError) return { ok: false, error: e.message };
+    return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
+  }
+}
+
+const postDepreciationSchema = z.object({ fixedAssetId: z.string().min(1), financialYear: z.coerce.number().int(), runDate: z.string().min(1) });
+
+export async function postDepreciationAction(input: z.infer<typeof postDepreciationSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = postDepreciationSchema.parse(input);
+    await postDepreciation({ fixedAssetId: data.fixedAssetId, financialYear: data.financialYear, runDate: new Date(data.runDate), createdById: user.crmUserId, actorId: user.id });
+    revalidatePath(`/accounting/fixed-assets/${data.fixedAssetId}`);
+    revalidatePath("/accounting/journal");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof FixedAssetError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const disposeFixedAssetSchema = z.object({
+  fixedAssetId: z.string().min(1),
+  disposalDate: z.string().min(1),
+  proceeds: z.coerce.number().min(0),
+  proceedsAccountId: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+export async function disposeFixedAssetAction(input: z.infer<typeof disposeFixedAssetSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = disposeFixedAssetSchema.parse(input);
+    await disposeFixedAsset({
+      fixedAssetId: data.fixedAssetId,
+      disposalDate: new Date(data.disposalDate),
+      proceeds: data.proceeds,
+      proceedsAccountId: data.proceedsAccountId,
+      notes: data.notes || null,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath("/accounting/fixed-assets");
+    revalidatePath(`/accounting/fixed-assets/${data.fixedAssetId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof FixedAssetError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const cancelDepreciationEntrySchema = z.object({ depreciationEntryId: z.string().min(1), fixedAssetId: z.string().min(1), reason: z.string().min(3, "Give a reason.") });
+
+export async function cancelDepreciationEntryAction(input: z.infer<typeof cancelDepreciationEntrySchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelDepreciationEntrySchema.parse(input);
+    await cancelDepreciationEntry({ depreciationEntryId: data.depreciationEntryId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath(`/accounting/fixed-assets/${data.fixedAssetId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof FixedAssetError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const cancelFixedAssetSchema = z.object({ fixedAssetId: z.string().min(1), reason: z.string().min(3, "Give a reason for the cancellation.") });
+
+export async function cancelFixedAssetAction(input: z.infer<typeof cancelFixedAssetSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelFixedAssetSchema.parse(input);
+    await cancelFixedAsset({ fixedAssetId: data.fixedAssetId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/fixed-assets");
+    revalidatePath(`/accounting/fixed-assets/${data.fixedAssetId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof FixedAssetError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+// ---------- Stock valuation (Phase 4e) ----------
+
+const stockValuationLineSchema = z.object({
+  productId: z.string().min(1),
+  quantityOnHand: z.coerce.number().min(0).optional(),
+  unitCost: z.coerce.number().min(0).optional(),
+});
+
+const createStockValuationSchema = z.object({
+  periodId: z.string().min(1),
+  valuationDate: z.string().min(1),
+  lines: z.array(stockValuationLineSchema).min(1, "Add at least one product line."),
+  notes: z.string().optional(),
+});
+
+export async function createStockValuationAction(input: z.infer<typeof createStockValuationSchema>): Promise<{ ok: true; valuationId: string } | { ok: false; error: string }> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = createStockValuationSchema.parse(input);
+    const result = await createStockValuation({
+      periodId: data.periodId,
+      valuationDate: new Date(data.valuationDate),
+      lines: data.lines.map((l) => ({ productId: l.productId, quantityOnHand: l.quantityOnHand, unitCost: l.unitCost })),
+      notes: data.notes || null,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath("/accounting/stock-valuation");
+    return { ok: true, valuationId: result.valuationId };
+  } catch (e) {
+    if (e instanceof StockValuationError) return { ok: false, error: e.message };
+    return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
+  }
+}
+
+const valuationIdSchema = z.object({ valuationId: z.string().min(1) });
+
+export async function deleteStockValuationDraftAction(input: z.infer<typeof valuationIdSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = valuationIdSchema.parse(input);
+    await deleteStockValuationDraft({ valuationId: data.valuationId, deletedById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/stock-valuation");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof StockValuationError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+export async function postStockValuationAction(input: z.infer<typeof valuationIdSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = valuationIdSchema.parse(input);
+    await postStockValuation({ valuationId: data.valuationId, postedById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/stock-valuation");
+    revalidatePath(`/accounting/stock-valuation/${data.valuationId}`);
+    revalidatePath("/accounting/journal");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof StockValuationError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const cancelStockValuationSchema = z.object({ valuationId: z.string().min(1), reason: z.string().min(3, "Give a reason for the cancellation.") });
+
+export async function cancelStockValuationAction(input: z.infer<typeof cancelStockValuationSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = cancelStockValuationSchema.parse(input);
+    await cancelStockValuation({ valuationId: data.valuationId, reason: data.reason, cancelledById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/stock-valuation");
+    revalidatePath(`/accounting/stock-valuation/${data.valuationId}`);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof StockValuationError) return { ok: false, error: e.message };
     return fail(e);
   }
 }

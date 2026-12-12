@@ -3,7 +3,7 @@ import { randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 import { db, type Tx } from "@/db";
 import { crmUsers, crmLedgerAccounts, crmFinancialPeriods, crmTaxRates, crmCustomers, crmProducts, crmOrders, crmOrderItems, crmSuppliers, crmPurchaseInvoices, crmPurchaseInvoiceItems } from "@/db/crm-schema";
-import { vendors } from "@/db/schema";
+import { items, products, stockBalances, vendors, warehouses } from "@/db/schema";
 import { money, type MoneyInput } from "@/lib/accounting/money";
 
 /**
@@ -131,7 +131,7 @@ export async function testCustomer(tx: Tx, overrides: { state?: string; district
 }
 
 /** A throwaway crm.Product row. HSN defaults to null — tests opt in to a value for pricing. */
-export async function testProduct(tx: Tx, overrides: { hsnCode?: string | null } = {}): Promise<{ id: string }> {
+export async function testProduct(tx: Tx, overrides: { hsnCode?: string | null; productId?: number | null } = {}): Promise<{ id: string }> {
   const id = randomUUID();
   const now = new Date().toISOString();
   await tx.insert(crmProducts).values({
@@ -144,10 +144,29 @@ export async function testProduct(tx: Tx, overrides: { hsnCode?: string | null }
     mrp: "100.00",
     gstPercent: "5.00",
     isActive: true,
+    productId: overrides.productId ?? null,
     createdAt: now,
     updatedAt: now,
   });
   return { id };
+}
+
+/**
+ * A throwaway ERP `products` row + a `finished_good` `items` row linked to
+ * it + a `stock_balances` row carrying `qty` — the fixture Phase 4e's
+ * stock-valuation auto-quantity tests need (see
+ * src/lib/accounting/stock-valuation.ts's onHandQuantities()). Reuses any
+ * existing warehouse rather than creating one, since every scratch clone
+ * already has real warehouses from the live data.
+ */
+export async function testLinkedErpStock(tx: Tx, qty: number): Promise<{ erpProductId: number; itemId: number }> {
+  const suffix = randomUUID().slice(0, 8);
+  const [product] = await tx.insert(products).values({ name: `Test ERP Product ${suffix}`, code: `TST${suffix}` }).returning({ id: products.id });
+  const [item] = await tx.insert(items).values({ name: `Test Finished Good ${suffix}`, category: "finished_good", uom: "kg", productId: product.id }).returning({ id: items.id });
+  const warehouseRow = (await tx.select({ id: warehouses.id }).from(warehouses).limit(1))[0];
+  const warehouseId = warehouseRow ? warehouseRow.id : (await tx.insert(warehouses).values({ name: `Test Warehouse ${suffix}` }).returning({ id: warehouses.id }))[0].id;
+  await tx.insert(stockBalances).values({ itemId: item.id, warehouseId, qty, uom: "kg" });
+  return { erpProductId: product.id, itemId: item.id };
 }
 
 /**
@@ -260,6 +279,7 @@ export async function testPurchaseInvoice(
     taxAmount?: MoneyInput;
     totalAmount?: MoneyInput;
     invoiceNumber?: string;
+    status?: "DRAFT" | "POSTED" | "PARTIALLY_PAID" | "PAID" | "CANCELLED";
     items?: { productId?: string; quantity: MoneyInput; unitPrice: MoneyInput; hsnCode?: string }[];
   }
 ): Promise<{ id: string }> {
@@ -305,7 +325,7 @@ export async function testPurchaseInvoice(
     placeOfSupply: null,
     isReverseCharge: false,
     itcEligibility: "INPUTS",
-    status: "DRAFT",
+    status: opts.status ?? "DRAFT",
     isOpeningItem: false,
     postedEntryId: null,
     postedAt: null,

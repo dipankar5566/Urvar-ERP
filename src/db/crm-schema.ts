@@ -1126,3 +1126,152 @@ export const crmCashBankTransactions = crmSchema.table("CashBankTransaction", {
   createdById: text("createdById").notNull(),
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
 });
+
+// ============================================================
+// Phase 4e (unification roadmap): loans, fixed assets, depreciation, stock
+// valuation. All 7 tables below already existed live from the Phase 2
+// cutover (confirmed via direct information_schema introspection,
+// 2026-12-12 — all at 0 rows, a clean slate). Columns transcribed 1:1 from
+// that introspection, not from schema.prisma.
+// ============================================================
+
+export const crmLoanStatus = crmSchema.enum("LoanStatus", ["ACTIVE", "CLOSED", "CANCELLED"]);
+export const crmLoanTransactionType = crmSchema.enum("LoanTransactionType", ["PROCESSING_FEE", "CHARGES", "TOP_UP"]);
+export const crmFixedAssetStatus = crmSchema.enum("FixedAssetStatus", ["ACTIVE", "DISPOSED", "CANCELLED"]);
+export const crmStockValuationStatus = crmSchema.enum("StockValuationStatus", ["DRAFT", "POSTED", "CANCELLED"]);
+
+// The loan register: a FEW, named, accountant-created liabilities, each with
+// its OWN LedgerAccount under 2220 Loan Accounts (never 2210 Loans, which
+// already carries a real pre-Phase-9 balance and must never be touched).
+// outstandingPrincipal (loans.ts) is deliberately never a stored column —
+// see that function's own comment.
+export const crmLoans = crmSchema.table("Loan", {
+  id: text("id").primaryKey(),
+  lenderName: text("lenderName").notNull(),
+  lenderReference: text("lenderReference"),
+  loanAccountId: text("loanAccountId").notNull(),
+  disbursedToAccountId: text("disbursedToAccountId").notNull(),
+  principal: numeric("principal", { precision: 14, scale: 2 }).notNull(),
+  annualRatePercent: numeric("annualRatePercent", { precision: 6, scale: 3 }).notNull(),
+  tenureMonths: integer("tenureMonths").notNull(),
+  startDate: timestamp("startDate", { mode: "string" }).notNull(),
+  emiAmount: numeric("emiAmount", { precision: 14, scale: 2 }).notNull(),
+  status: crmLoanStatus("status").notNull(),
+  disbursementEntryId: text("disbursementEntryId"),
+  closedAt: timestamp("closedAt", { mode: "string" }),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  notes: text("notes"),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// One EMI instalment. No DB-level unique on (loanId, installmentNumber) on
+// purpose — see loans.ts's recordLoanRepayment comment: the "already has a
+// posted repayment" check runs in application code inside the same
+// transaction as the insert, so a cancelled instalment number can be repaid.
+export const crmLoanRepayments = crmSchema.table("LoanRepayment", {
+  id: text("id").primaryKey(),
+  loanId: text("loanId").notNull(),
+  installmentNumber: integer("installmentNumber").notNull(),
+  paidDate: timestamp("paidDate", { mode: "string" }).notNull(),
+  totalPaid: numeric("totalPaid", { precision: 14, scale: 2 }).notNull(),
+  principalPortion: numeric("principalPortion", { precision: 14, scale: 2 }).notNull(),
+  interestPortion: numeric("interestPortion", { precision: 14, scale: 2 }).notNull(),
+  paidFromAccountId: text("paidFromAccountId").notNull(),
+  postedEntryId: text("postedEntryId"),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+// Everything on a loan that isn't the disbursement or an EMI: a processing
+// fee / ad-hoc charge (never touches the loan balance) or a TOP_UP
+// (increases the balance exactly like the original disbursement).
+export const crmLoanTransactions = crmSchema.table("LoanTransaction", {
+  id: text("id").primaryKey(),
+  loanId: text("loanId").notNull(),
+  type: crmLoanTransactionType("type").notNull(),
+  txnDate: timestamp("txnDate", { mode: "string" }).notNull(),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  accountId: text("accountId").notNull(),
+  notes: text("notes"),
+  postedEntryId: text("postedEntryId"),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+// The fixed-asset register: a SUB-LEDGER against the shared category
+// accounts (1210/1220/1230) and the contra account 1290 — the opposite end
+// of the sub-ledger-vs-account axis from loans (one LedgerAccount per loan,
+// but many FixedAsset rows share one category account).
+export const crmFixedAssets = crmSchema.table("FixedAsset", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  assetAccountId: text("assetAccountId").notNull(),
+  purchaseDate: timestamp("purchaseDate", { mode: "string" }).notNull(),
+  cost: numeric("cost", { precision: 14, scale: 2 }).notNull(),
+  depreciationRatePercent: numeric("depreciationRatePercent", { precision: 6, scale: 3 }).notNull(),
+  salvageValue: numeric("salvageValue", { precision: 14, scale: 2 }).notNull(),
+  paidFromAccountId: text("paidFromAccountId"),
+  sourcePurchaseInvoiceId: text("sourcePurchaseInvoiceId"),
+  status: crmFixedAssetStatus("status").notNull(),
+  postedEntryId: text("postedEntryId"),
+  disposalDate: timestamp("disposalDate", { mode: "string" }),
+  disposalProceeds: numeric("disposalProceeds", { precision: 14, scale: 2 }),
+  disposalEntryId: text("disposalEntryId"),
+  disposalNotes: text("disposalNotes"),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// One financial year's WDV charge for one asset. No DB-level unique on
+// (fixedAssetId, financialYear) on purpose — see fixed-assets.ts's
+// postDepreciation comment, same reasoning as LoanRepayment above.
+export const crmDepreciationEntries = crmSchema.table("DepreciationEntry", {
+  id: text("id").primaryKey(),
+  fixedAssetId: text("fixedAssetId").notNull(),
+  financialYear: integer("financialYear").notNull(),
+  openingWdv: numeric("openingWdv", { precision: 14, scale: 2 }).notNull(),
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  closingWdv: numeric("closingWdv", { precision: 14, scale: 2 }).notNull(),
+  postedEntryId: text("postedEntryId"),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+});
+
+// Periodic closing-stock valuation. One per FinancialPeriod (unique on
+// periodId) — posting it reverses the immediately preceding period's
+// valuation (opening stock) and posts this period's own closing value.
+export const crmStockValuations = crmSchema.table("StockValuation", {
+  id: text("id").primaryKey(),
+  companyId: text("companyId").notNull(),
+  periodId: text("periodId").notNull(),
+  valuationDate: timestamp("valuationDate", { mode: "string" }).notNull(),
+  totalValue: numeric("totalValue", { precision: 14, scale: 2 }).notNull(),
+  notes: text("notes"),
+  status: crmStockValuationStatus("status").notNull(),
+  postedEntryId: text("postedEntryId"),
+  postedAt: timestamp("postedAt", { mode: "string" }),
+  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
+
+// One product's line within a valuation. costSource is a plain text column
+// live ("WEIGHTED_AVERAGE" | "MANUAL" in app code), not a Postgres enum —
+// confirmed by introspection, unlike every status column above.
+export const crmStockValuationLines = crmSchema.table("StockValuationLine", {
+  id: text("id").primaryKey(),
+  valuationId: text("valuationId").notNull(),
+  productId: text("productId").notNull(),
+  quantityOnHand: numeric("quantityOnHand", { precision: 12, scale: 2 }).notNull(),
+  unitCost: numeric("unitCost", { precision: 14, scale: 4 }).notNull(),
+  costSource: text("costSource").notNull(),
+  value: numeric("value", { precision: 14, scale: 2 }).notNull(),
+});

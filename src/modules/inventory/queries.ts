@@ -1,5 +1,5 @@
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
-import { db } from "@/db";
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { db, type DbOrTx } from "@/db";
 import {
   inventoryTransactions,
   stockBalances,
@@ -30,6 +30,27 @@ export async function getStockOverview() {
     .innerJoin(warehouses, eq(stockBalances.warehouseId, warehouses.id))
     .groupBy(items.id, warehouses.id)
     .having(sql`abs(sum(${stockBalances.qty})) > 1e-9`);
+}
+
+/**
+ * Total on-hand quantity per item, across every warehouse/zone/lot/batch —
+ * the same aggregation `getStockOverview()` does per-warehouse, collapsed
+ * to one total per item. Used by Phase 4e's stock-valuation lib to read
+ * quantity-on-hand from this table instead of asking an accountant to type
+ * it in (see src/lib/accounting/stock-valuation.ts's onHandQuantities()).
+ * Accepts an optional tx so a caller already inside a transaction reads a
+ * consistent snapshot.
+ */
+export async function onHandQtyByItem(itemIds: number[], dbOrTx: DbOrTx = db): Promise<Map<number, number>> {
+  const result = new Map<number, number>();
+  if (itemIds.length === 0) return result;
+  const rows = await dbOrTx
+    .select({ itemId: stockBalances.itemId, qty: sql<number>`sum(${stockBalances.qty})`.as("qty") })
+    .from(stockBalances)
+    .where(inArray(stockBalances.itemId, itemIds))
+    .groupBy(stockBalances.itemId);
+  for (const r of rows) result.set(r.itemId, Number(r.qty));
+  return result;
 }
 
 export type LedgerFilters = {

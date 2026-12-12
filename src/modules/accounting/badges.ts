@@ -62,3 +62,29 @@ export const CASH_BANK_TYPE_LABELS: Record<string, string> = {
   BANK_ADJ_INCREASE: "Bank Adjustment (Increase)",
   BANK_ADJ_DECREASE: "Bank Adjustment (Decrease)",
 };
+
+// Phase 4e (unification roadmap) — loans, fixed assets, stock valuation.
+
+export const LOAN_STATUS_VARIANT: Record<string, "default" | "secondary" | "outline" | "destructive"> = {
+  ACTIVE: "default",
+  CLOSED: "secondary",
+  CANCELLED: "destructive",
+};
+
+export const FIXED_ASSET_STATUS_VARIANT: Record<string, "default" | "secondary" | "outline" | "destructive"> = {
+  ACTIVE: "default",
+  DISPOSED: "secondary",
+  CANCELLED: "destructive",
+};
+
+export const STOCK_VALUATION_STATUS_VARIANT: Record<string, "default" | "secondary" | "outline" | "destructive"> = {
+  DRAFT: "secondary",
+  POSTED: "default",
+  CANCELLED: "destructive",
+};
+
+export const LOAN_TRANSACTION_TYPE_LABELS: Record<string, string> = {
+  PROCESSING_FEE: "Processing Fee",
+  CHARGES: "Charges",
+  TOP_UP: "Top-up",
+};
