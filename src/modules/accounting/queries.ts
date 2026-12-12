@@ -1,5 +1,5 @@
 // Phase 4a/4b (unification roadmap) — ledger core and sales-side read queries.
-import { and, count, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import { db } from "@/db";
 import {
   crmAccountMappings,
@@ -418,9 +418,10 @@ export async function getPurchaseInvoices(page: number) {
 /** One purchase invoice's full detail: items, supplier/vendor, payments allocated, and its linked PO/lot if any. */
 export async function getPurchaseInvoiceDetail(invoiceId: string) {
   const rows = await db
-    .select({ invoice: crmPurchaseInvoices, supplierName: crmSuppliers.name, supplierCode: crmSuppliers.supplierCode, vendorId: crmSuppliers.vendorId })
+    .select({ invoice: crmPurchaseInvoices, supplierName: crmSuppliers.name, supplierCode: crmSuppliers.supplierCode, vendorId: crmSuppliers.vendorId, vendorState: vendors.state })
     .from(crmPurchaseInvoices)
     .innerJoin(crmSuppliers, eq(crmSuppliers.id, crmPurchaseInvoices.supplierId))
+    .leftJoin(vendors, eq(vendors.id, crmSuppliers.vendorId))
     .where(eq(crmPurchaseInvoices.id, invoiceId));
   const row = rows[0];
   if (!row) return null;
@@ -443,6 +444,7 @@ export async function getPurchaseInvoiceDetail(invoiceId: string) {
     supplierName: row.supplierName,
     supplierCode: row.supplierCode,
     vendorId: row.vendorId,
+    vendorState: row.vendorState,
     items,
     allocations,
     purchaseOrder: poRows[0] ?? null,
@@ -514,4 +516,33 @@ export async function getPurchaseInvoicesByPO() {
     .select({ id: crmPurchaseInvoices.id, purchaseOrderId: crmPurchaseInvoices.purchaseOrderId, invoiceNumber: crmPurchaseInvoices.invoiceNumber, status: crmPurchaseInvoices.status, totalAmount: crmPurchaseInvoices.totalAmount })
     .from(crmPurchaseInvoices)
     .where(isNotNull(crmPurchaseInvoices.purchaseOrderId));
+}
+
+/**
+ * Non-cancelled purchase orders, for the capture form's optional "link to a
+ * PO" picker — the roadmap's "let a purchase invoice reference the PO /
+ * goods receipt that produced it." Same fetch-once-filter-client-side
+ * pattern as getPurchaseInvoicesByPO/getAllPurchaseOrderLines.
+ */
+export async function getLinkablePurchaseOrders() {
+  return db
+    .select({ id: purchaseOrders.id, poNo: purchaseOrders.poNo, vendorName: vendors.name })
+    .from(purchaseOrders)
+    .innerJoin(vendors, eq(vendors.id, purchaseOrders.vendorId))
+    .where(ne(purchaseOrders.status, "cancelled"))
+    .orderBy(desc(purchaseOrders.id));
+}
+
+/**
+ * Every non-voided lot (a "goods receipt" in this app, per `lots`' own
+ * schema comment), for the capture form's dependent "link to the goods
+ * receipt" picker once a PO is chosen — a lot optionally carries its own
+ * `poId`.
+ */
+export async function getLinkableLots() {
+  return db
+    .select({ id: lots.id, lotNo: lots.lotNo, poId: lots.poId, receivedDate: lots.receivedDate })
+    .from(lots)
+    .where(isNull(lots.voidedAt))
+    .orderBy(desc(lots.id));
 }

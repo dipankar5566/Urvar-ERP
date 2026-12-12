@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatInr } from "@/lib/accounting/money";
 import { INVOICE_STATUS_VARIANT, RECEIPT_STATUS_VARIANT } from "@/modules/accounting/badges";
 import type { PurchaseInvoiceDetail } from "@/modules/accounting/queries";
-import { PostInvoiceButton, CancelInvoiceButton, RecordPaymentDialog } from "./purchase-invoice-detail-actions";
+import { PostInvoiceButton, CancelInvoiceButton, RecordPaymentDialog, SetVendorStateForm } from "./purchase-invoice-detail-actions";
 
 type OpenInvoice = { id: string; invoiceNumber: string; invoiceDate: string; outstanding: string };
 type PaymentAccount = { id: string; code: string; name: string };
@@ -23,11 +23,12 @@ export function PurchaseInvoiceDetailView({
   openInvoices: OpenInvoice[];
   paymentAccounts: PaymentAccount[];
 }) {
-  const { invoice, supplierName, items, allocations, purchaseOrder, lot, outstanding } = detail;
+  const { invoice, supplierName, vendorId, vendorState, items, allocations, purchaseOrder, lot, outstanding } = detail;
   const isDraft = invoice.status === "DRAFT";
   const cancellable = invoice.status !== "CANCELLED";
   const canPay = !isDraft && cancellable && Number(outstanding) > 0;
   const lineBased = items.length > 0 && items.every((i) => !!i.hsnCode);
+  const needsVendorState = isDraft && !vendorState;
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -54,10 +55,17 @@ export function PurchaseInvoiceDetailView({
         </div>
         <div className="flex items-center gap-2">
           <Badge variant={INVOICE_STATUS_VARIANT[invoice.status] ?? "secondary"}>{invoice.status.replaceAll("_", " ")}</Badge>
-          {isDraft && <PostInvoiceButton invoiceId={invoice.id} />}
+          {isDraft && !needsVendorState && <PostInvoiceButton invoiceId={invoice.id} />}
           {cancellable && <CancelInvoiceButton invoiceId={invoice.id} />}
         </div>
       </div>
+
+      {needsVendorState && vendorId != null && (
+        <div>
+          <p className="mb-1 text-xs text-muted-foreground">{supplierName} has no state on file yet — required before this invoice can be posted (it decides CGST+SGST vs IGST).</p>
+          <SetVendorStateForm vendorId={vendorId} />
+        </div>
+      )}
 
       <Card>
         <CardContent className="p-0">

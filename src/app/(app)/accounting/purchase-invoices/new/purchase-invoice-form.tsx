@@ -14,13 +14,21 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { NativeSelect } from "@/components/form-dialog";
 import { extractPurchaseInvoiceAction, createPurchaseInvoiceAction } from "@/modules/accounting/actions";
+import type { getLinkablePurchaseOrders, getLinkableLots } from "@/modules/accounting/queries";
 
 type LineDraft = { description: string; quantity: string; unitPrice: string; hsnCode: string };
 
 const emptyLine = (): LineDraft => ({ description: "", quantity: "", unitPrice: "", hsnCode: "" });
 
-export function PurchaseInvoiceForm() {
+export function PurchaseInvoiceForm({
+  purchaseOrders,
+  lots,
+}: {
+  purchaseOrders: Awaited<ReturnType<typeof getLinkablePurchaseOrders>>;
+  lots: Awaited<ReturnType<typeof getLinkableLots>>;
+}) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -39,6 +47,9 @@ export function PurchaseInvoiceForm() {
   const [totalAmount, setTotalAmount] = useState("");
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<LineDraft[]>([emptyLine()]);
+  const [purchaseOrderId, setPurchaseOrderId] = useState("");
+  const [lotId, setLotId] = useState("");
+  const lotsForPO = lots.filter((l) => l.poId !== null && String(l.poId) === purchaseOrderId);
 
   function handleScan(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -92,6 +103,8 @@ export function PurchaseInvoiceForm() {
         lines: validLines.map((l) => ({ description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), hsnCode: l.hsnCode || undefined })),
         notes: notes || undefined,
         fileId: fileId || undefined,
+        purchaseOrderId: purchaseOrderId ? Number(purchaseOrderId) : undefined,
+        lotId: lotId ? Number(lotId) : undefined,
       });
       if (!result.ok) {
         toast.error(result.error);
@@ -161,6 +174,42 @@ export function PurchaseInvoiceForm() {
           <div className="space-y-2">
             <Label>Total amount</Label>
             <Input type="number" min="0" step="0.01" value={totalAmount} onChange={(e) => setTotalAmount(e.target.value)} />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Link to a PO / goods receipt (optional)</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label>Purchase order</Label>
+            <NativeSelect
+              value={purchaseOrderId}
+              onChange={(e) => {
+                setPurchaseOrderId(e.target.value);
+                setLotId("");
+              }}
+            >
+              <option value="">— none —</option>
+              {purchaseOrders.map((po) => (
+                <option key={po.id} value={po.id}>
+                  {po.poNo} — {po.vendorName}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className="space-y-2">
+            <Label>Goods receipt (lot)</Label>
+            <NativeSelect value={lotId} onChange={(e) => setLotId(e.target.value)} disabled={!purchaseOrderId}>
+              <option value="">— none —</option>
+              {lotsForPO.map((lot) => (
+                <option key={lot.id} value={lot.id}>
+                  {lot.lotNo} ({lot.receivedDate})
+                </option>
+              ))}
+            </NativeSelect>
           </div>
         </CardContent>
       </Card>

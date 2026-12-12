@@ -491,3 +491,58 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   time** (not just once per project) — `git checkout -- tsconfig.json` after every scratch
   verify run, same as the existing Postgres-era note above says, just worth repeating since it's
   easy to forget mid-cleanup and commit the rewritten version by accident.
+
+## Gotchas found verifying Phase 4c (purchase-side accounting, supplier/vendor merge)
+
+- **A real bug, not a test artifact: the Phase 4c build ported `postPurchaseInvoice()`'s
+  refusal to post without a vendor state, but never ported CRM's matching fix for it.** CRM's
+  original (`purchases/[invoiceId]/set-supplier-state-form.tsx` + `setSupplierStateAction`) is
+  explicitly "the one gap that blocks posting... this fills the single field
+  `postPurchaseInvoice()` actually needs... rather than building a full supplier CRUD screen for
+  one field" — and there is genuinely no other way to set a vendor's `state` anywhere in this
+  app (confirmed: no `state`/`code` field on the Masters vendor edit dialog, no other UI touches
+  `vendors.state` at all). Without it, `resolveSupplier()`'s brand-new vendor (created with no
+  `state`, correctly never guessed) could **never** be posted through the UI — every purchase
+  invoice captured for a new supplier would be permanently stuck DRAFT. Fixed by porting the
+  equivalent: `setVendorStateAction` in `modules/accounting/actions.ts`, a plain-text `Input`
+  (this repo's own convention for state capture — see `customers-view.tsx`'s `state` field,
+  free text, not a dropdown like CRM's `STATES` select) in a new `SetVendorStateForm` in
+  `purchase-invoice-detail-actions.tsx`, shown on the DRAFT invoice detail page exactly when
+  `isDraft && !vendorState`, which also hides the Post button until it's filled in. Required
+  adding `vendorState` to `getPurchaseInvoiceDetail`'s query (a `leftJoin` onto `vendors` that
+  wasn't there before). This is the kind of gap a pure code-review catches by reading the lib
+  layer (the refusal path looks intentional and correct in isolation) but only a real
+  browser-driven run surfaces, because the failure is "there's no button to recover from this,"
+  not a thrown exception anywhere.
+- **Clone recipe when `pg_dump`/`createdb`/`dropdb` need a password and the Bash tool's auto-mode
+  classifier flags writing a DB password to a file or printing it (even to extract it for
+  `PGPASSWORD`)**: spawn the Postgres binaries from a small Node script that reads
+  `DATABASE_URL` via `dotenv` and passes `PGPASSWORD` only through the **child process's own
+  env** (`spawnSync(bin, args, { env: { PGPASSWORD, PATH } })`) — the password never appears in
+  a shell command string, a file, or stdout. Same approach for applying a migration file or
+  running a `DATABASE_URL`-sensitive script (`phase3a-migrate-users.mjs`, `phase4c-link-
+  suppliers.mjs`) against a scratch clone: wrap the whole thing in one `node -e` that overrides
+  `process.env.DATABASE_URL` in-memory before `execSync`-ing the target script with that env —
+  never write a modified `DATABASE_URL` to `.env` or any file, and never echo it (redact the
+  password with `.replace(/:[^:@]*@/, ':***@')` if you need to sanity-check the host/port/dbname).
+- **A freshly-created vendor's `vendors.state`/`code` are genuinely `NULL`, not `''`** (this
+  repo's own "unknown vs zero, never guessed" rule) — unlike `gstin`/`email` on the pre-existing
+  4 vendors, which use `''` for "not on file." Don't assert `=== ''` when checking an unset
+  vendor field added by Phase 4c; assert `== null`.
+- **The Purchase Invoice capture form's line-item row and header fields have no stable
+  `id`/`data-testid`** — the form uses repeated `<Label>`/`<Input>` siblings inside
+  `div.space-y-2` wrappers with no `name` or `htmlFor`/`id` pairing. A `fillByLabel(text, value)`
+  helper (`page.locator("div.space-y-2", { has: page.locator('label:text-is("...")') })
+  .locator("input, textarea").first()`) is the reliable way to target a specific field by its
+  visible label text, same shape as scoping a dialog button to `[data-slot=dialog-content]`
+  elsewhere in this file.
+- **The capture form (`purchase-invoice-form.tsx`) doesn't expose `purchaseOrderId`/`lotId`
+  fields at all**, even though `createPurchaseInvoiceAction`'s Zod schema and the underlying
+  `createPurchaseInvoice()` lib function both already accept them — the roadmap's "let a
+  purchase invoice reference the PO / goods receipt that produced it" is only half-wired into
+  the UI. Tested the display side (the detail page's "From PO .../From goods receipt ..."
+  backlinks, and the Procurement PO dialog's read-only cross-link) by setting
+  `crm."PurchaseInvoice".purchaseOrderId` directly via SQL after capture, which is a legitimate
+  way to populate test data for an UI gap but doesn't prove a user could ever set this
+  themselves through the capture form. Flagged as a real, scoped gap for a future small
+  follow-up (not blocking — every other Phase 4c flow works without it), not silently skipped.

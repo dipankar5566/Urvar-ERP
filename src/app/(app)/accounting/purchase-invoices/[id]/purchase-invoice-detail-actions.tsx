@@ -14,7 +14,36 @@ import { NativeSelect } from "@/components/form-dialog";
 import { fmtMoney } from "@/lib/format";
 import { autoAllocate } from "@/lib/receipt-allocation";
 import { PAYMENT_METHOD_LABELS } from "@/modules/accounting/badges";
-import { postPurchaseInvoiceAction, cancelPurchaseInvoiceAction, recordSupplierPaymentAction } from "@/modules/accounting/actions";
+import { postPurchaseInvoiceAction, cancelPurchaseInvoiceAction, recordSupplierPaymentAction, setVendorStateAction } from "@/modules/accounting/actions";
+
+// ---------- Set vendor state (blocks posting until set) ----------
+
+export function SetVendorStateForm({ vendorId }: { vendorId: number }) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const [state, setState] = useState("");
+
+  function submit() {
+    start(async () => {
+      const result = await setVendorStateAction({ vendorId, state });
+      if (!result.ok) {
+        toast.error(result.error);
+      } else {
+        toast.success("Vendor state saved.");
+        router.refresh();
+      }
+    });
+  }
+
+  return (
+    <div className="flex items-center gap-2 rounded-md border border-dashed p-3">
+      <Input placeholder="Vendor's state (e.g. West Bengal)" value={state} onChange={(e) => setState(e.target.value)} className="h-8 w-56 text-xs" />
+      <Button size="sm" disabled={pending || !state.trim()} onClick={submit}>
+        {pending ? "Saving…" : "Save state"}
+      </Button>
+    </div>
+  );
+}
 
 // ---------- Post ----------
 

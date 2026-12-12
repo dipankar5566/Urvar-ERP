@@ -28,6 +28,7 @@ import { assertUploadAllowed, saveDocument, UploadRejected } from "@/lib/documen
 import { extractPurchaseInvoiceFromDocument, type ExtractedPurchaseInvoice } from "@/lib/purchase-invoice-extract";
 import { SarvamVisionError } from "@/lib/sarvam-vision";
 import { crmFiles } from "@/db/crm-schema";
+import { vendors } from "@/db/schema";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
@@ -737,6 +738,31 @@ export async function cancelSupplierPaymentAction(input: z.infer<typeof cancelSu
     return { ok: true };
   } catch (e) {
     if (e instanceof SupplierPaymentError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const setVendorStateSchema = z.object({
+  vendorId: z.number().int().positive(),
+  state: z.string().min(1, "State is required."),
+});
+
+/**
+ * The one gap that blocks posting a newly-captured purchase invoice: a
+ * brand-new vendor (auto-created by purchase-invoicing.ts's resolveSupplier)
+ * has no `state` on file, and there is no vendor edit screen. Mirrors CRM's
+ * own setSupplierStateAction exactly — fills the single field
+ * postPurchaseInvoice() actually needs rather than building a full vendor
+ * CRUD screen for one field.
+ */
+export async function setVendorStateAction(input: z.infer<typeof setVendorStateSchema>): Promise<ActionResult> {
+  try {
+    await requireAccountingIdentity();
+    const data = setVendorStateSchema.parse(input);
+    await db.update(vendors).set({ state: data.state.trim() }).where(eq(vendors.id, data.vendorId));
+    revalidatePath("/accounting/purchase-invoices");
+    return { ok: true };
+  } catch (e) {
     return fail(e);
   }
 }
