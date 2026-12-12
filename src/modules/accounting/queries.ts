@@ -809,13 +809,19 @@ export type LoanDetail = NonNullable<Awaited<ReturnType<typeof getLoanDetail>>>;
 
 // ---------- Fixed assets (Phase 4e) ----------
 
-/** Postable ASSET accounts under 1210/1220/1230 — the fixed-asset category picker. */
+/**
+ * Postable ASSET accounts for the fixed-asset category picker: 1210/1220/1230
+ * themselves (the live chart's real category accounts — confirmed by direct
+ * introspection, each is already postable with no children of its own) plus
+ * any postable child a site later adds under one of them, for the same
+ * "schema changes are additive" reason subcategories could appear someday.
+ */
 export async function getFixedAssetCategoryAccounts() {
   const allAccounts = await db.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, parentId: crmLedgerAccounts.parentId, isPostable: crmLedgerAccounts.isPostable, isActive: crmLedgerAccounts.isActive }).from(crmLedgerAccounts);
   const byId = new Map(allAccounts.map((a) => [a.id, a]));
-  const categoryParentCodes = new Set(["1210", "1220", "1230"]);
+  const categoryCodes = new Set(["1210", "1220", "1230"]);
   return allAccounts
-    .filter((a) => a.isPostable && a.isActive && a.parentId && categoryParentCodes.has(byId.get(a.parentId)?.code ?? ""))
+    .filter((a) => a.isPostable && a.isActive && (categoryCodes.has(a.code) || (a.parentId && categoryCodes.has(byId.get(a.parentId)?.code ?? ""))))
     .sort((a, b) => a.code.localeCompare(b.code));
 }
 

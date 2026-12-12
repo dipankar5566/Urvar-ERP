@@ -107,8 +107,13 @@ export async function onHandQuantities(productIds: string[], db: DbOrTx): Promis
   for (const l of withLink) {
     const itemId = itemByProductId.get(l.erpProductId);
     if (itemId === undefined) continue;
-    const qty = qtyByItemId.get(itemId);
-    if (qty !== undefined) result.set(l.crmProductId, money(qty));
+    // A resolved finished-good item with no stock_balances rows genuinely
+    // has zero on hand (no inventory transaction has ever touched it) — that
+    // is a real, known quantity, not an unresolved link. Only a product with
+    // NO linked item at all is absent from this map, which is what tells the
+    // caller to fall back to a manual quantity.
+    const qty = qtyByItemId.get(itemId) ?? 0;
+    result.set(l.crmProductId, money(qty));
   }
   return result;
 }

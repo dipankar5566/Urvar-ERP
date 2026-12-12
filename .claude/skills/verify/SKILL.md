@@ -608,3 +608,69 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   — same "mutation-heavy verify needs its own disposable clone, re-taken per run if you retry"
   lesson as Phase 4b/4c, just worth restating because this phase's fixture pool (2 ledgers) is
   smaller than usual.
+
+## Gotchas found verifying Phase 4e (loans, fixed assets, depreciation, stock valuation)
+
+- **A real, pre-existing bug caught immediately by the first "create a fixed asset" attempt**:
+  `getFixedAssetCategoryAccounts()` (`modules/accounting/queries.ts`) filtered for accounts whose
+  PARENT's code is `1210`/`1220`/`1230` — but direct introspection shows those three codes are
+  themselves the real, already-postable, leaf category accounts (Plant & Machinery, Furniture &
+  Fixtures, Vehicles), with no children of their own. The picker therefore always returned an
+  empty list, and the category `<select>` silently fell back to `""`, producing a client-side
+  "Choose an asset category" refusal on every attempt. Fixed by also including the three codes
+  directly (`categoryCodes.has(a.code)`), kept alongside the children check for forward
+  compatibility if a site later adds real subcategories under them. Same root-cause shape as
+  Phase 4d's "a filter excludes the very parent/target node it's checking against" bug — worth
+  treating as a recurring pattern in this codebase whenever a fixed, well-known ledger code is
+  both a grouping candidate AND a leaf the business actually posts to.
+- **A second real bug, in the brand-new `onHandQuantities()`** (`lib/accounting/stock-valuation.ts`):
+  a `crm.Product` correctly linked to an ERP finished-good item, but whose item has literally zero
+  `stock_balances` rows (no inventory transaction has ever touched it — true of every one of
+  production's 4 linked SKUs, confirmed directly), was being treated as "not linked" rather than
+  "linked, quantity zero" — `onHandQtyByItem`'s `GROUP BY` produces no row at all for an item with
+  no stock_balances rows, and the original code only wrote a map entry when that lookup returned
+  something. The UI then told the user the product "isn't linked to an ERP item yet" even though
+  it demonstrably was, forcing a manual quantity for no good reason. Fixed by defaulting to `0`
+  whenever the finished-good item itself resolves, reserving "absent from the map" for a
+  `crm.Product` with no linked item at all. **To exercise the real auto-quantity path at all**,
+  the verify script had to insert one `stock_balances` row directly (`item_id=13, qty=250`) into
+  the scratch clone first — every one of production's 4 linked SKUs starts at genuinely zero
+  stock, so a fresh scratch clone's happy-path test needs a seeded row or it only ever proves the
+  zero case.
+- **This scratch clone's `crm.Product` table has exactly 4 rows, all 4 already linked to an ERP
+  item** (same 4 SKUs Phase 3a's link script matched) — there is no unlinked product to test the
+  "manual quantity required" refusal against through the real UI on a plain clone. That path is
+  still covered by the ported `stock-valuation.test.ts` (manual qty/cost fallback cases); treat it
+  as informational-skip in a browser run unless you first insert a throwaway unlinked
+  `crm.Product` row by hand.
+- **Posting a stock valuation whose total value is exactly ₹0.00 is correctly refused** by
+  `postJournalEntry`'s own "exactly one of debit or credit must be non-zero" invariant — not a bug,
+  but a real trap for a verify script: a line with quantity 0 (the common case before the seeded
+  stock_balances row above) times any unit cost is still 0, and the resulting entry has nothing to
+  post. Give the auto-quantity test scenario a nonzero on-hand quantity, not just a nonzero cost.
+- **A `DialogTrigger`'s own label is very often a substring of (or identical to) its dialog's
+  submit button** this phase — `"Dispose"` trigger / `"Dispose"` submit, `"Record Repayment"` /
+  `"Record Fee / Charge"` / `"Record Top-up"` triggers all contain or collide with the shared
+  `"Record"` submit text, and `"Post Depreciation"` contains `"Post"`. Playwright's `has-text` is
+  substring matching and resolves to the first DOM match, which is the already-open trigger, not
+  the dialog's submit button — the same root cause as Phase 4d's `"Import"` collision, just with
+  far more instances this phase. Scope every submit click to `[data-slot=dialog-content]
+  button:has-text(...)`; leave the opening click as a bare `page.click()` since the dialog isn't
+  open yet at that point and there is nothing to scope to. A plain, non-dialog action button (e.g.
+  `PostValuationButton`'s "Post" on the stock-valuation detail page) must stay a bare `page.click()`
+  — wrapping it in the dialog-scoped helper finds no dialog and hangs.
+- **Windows-specific: capturing a background `next dev`'s stdout for debugging needs the
+  redirection done by the real child process, not Node's own `spawn(..., { stdio: [...] })` file
+  descriptors**, when the command is `npx` wrapped in `shell: true` — the log file silently stayed
+  empty even though the server was demonstrably up and serving. Using the Bash tool's own
+  `run_in_background` (which captures the real child's stdout/stderr through its own pipe, not a
+  Windows `cmd.exe`/`npx.cmd` indirection) worked immediately and surfaced the real Postgres error
+  (a missing `vendors.state` column) in seconds. Prefer that over a hand-rolled `spawn` + log-file
+  redirect on this machine.
+- **A scratch clone needs migrations 0004 AND every documentation-only migration since
+  (0006/0007/0008) applied by hand before the app will even render `/dashboard`** — 0006 adds
+  real new columns (`vendors.state`/`code`) that Phase 4c's `getVendors()` query (used by the
+  Dashboard page, not just accounting) already assumes exist; skipping it doesn't fail quietly,
+  it 500s the whole dashboard with "column `state` does not exist" the moment any user logs in,
+  which looks like a broken login rather than a missing migration. Apply 0004 through the latest
+  numbered migration file every time, not just the ones whose own phase you're verifying.
