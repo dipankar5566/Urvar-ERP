@@ -96,6 +96,10 @@ export const crmCustomers = crmSchema.table("Customer", {
   latitude: doublePrecision("latitude"),
   longitude: doublePrecision("longitude"),
   deletedAt: timestamp("deletedAt", { mode: "string" }),
+  // Phase 5 — a rep's explicit language choice, read by the voice agent's
+  // TTS language resolution ahead of the state-based guess. Confirmed live
+  // via information_schema introspection, 2026-12-17.
+  preferredLanguage: text("preferredLanguage"),
 });
 
 export const crmLeads = crmSchema.table("Lead", {
@@ -130,6 +134,9 @@ export const crmLeads = crmSchema.table("Lead", {
   deletedAt: timestamp("deletedAt", { mode: "string" }),
   createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
   updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  // Phase 5 — see crmCustomers.preferredLanguage above; same rep-set,
+  // never-AI-overwritten field, confirmed live the same way.
+  preferredLanguage: text("preferredLanguage"),
 });
 
 export const crmPipelines = crmSchema.table("Pipeline", {
@@ -249,6 +256,21 @@ export const crmProducts = crmSchema.table("Product", {
   distributorPrice: numeric("distributorPrice", { precision: 12, scale: 2 }),
   gstPercent: numeric("gstPercent", { precision: 5, scale: 2 }).notNull(),
   isActive: boolean("isActive").notNull(),
+  description: text("description"),
+  packSize: text("packSize"),
+  // Phase 5 — agronomy facts the AI voice agent needs to hold a real
+  // conversation with a farmer. All nullable, all authored by Urvar's own
+  // agronomist; an unfilled field makes the agent say it will confirm and
+  // call back rather than invent a dosage. Confirmed already live via
+  // information_schema introspection, 2026-12-17.
+  targetCrops: text("targetCrops"),
+  problemSolved: text("problemSolved"),
+  dosage: text("dosage"),
+  applicationMethod: text("applicationMethod"),
+  nutrientContent: text("nutrientContent"),
+  benefits: text("benefits"),
+  objectionNotes: text("objectionNotes"),
+  availability: text("availability"),
   // Phase 3a (scripts/phase3a-link-products.mjs): nullable FK to this
   // SKU's ERP public.products row (one ERP product -> many CRM SKUs). Null
   // for any CRM SKU not yet mapped by hand.
@@ -359,12 +381,12 @@ export const crmCallOutcome = crmSchema.enum("CallOutcome", [
 export const crmCallProvider = crmSchema.enum("CallProvider", ["MANUAL", "TWILIO", "PLIVO"]);
 export const crmMessagePurpose = crmSchema.enum("MessagePurpose", ["QUOTATION_SENT", "FOLLOWUP_REMINDER", "GENERAL"]);
 export const crmMessageDeliveryStatus = crmSchema.enum("MessageDeliveryStatus", ["QUEUED", "SENT", "DELIVERED", "FAILED"]);
+// Phase 5 (voice agent port) — confirmed already live on crm."Call" via
+// information_schema introspection, 2026-12-17 (66 real rows; CRM's own
+// voice agent has been writing these columns in production all along).
+export const crmCallMode = crmSchema.enum("CallMode", ["HUMAN", "AI_ASSISTED", "AI_AUTONOMOUS"]);
+export const crmCallSentiment = crmSchema.enum("CallSentiment", ["POSITIVE", "NEUTRAL", "NEGATIVE", "ESCALATED"]);
 
-// AI-call fields (callMode, transcript, aiSummary/aiSentiment/aiIntentTags/
-// aiMetrics/aiStructured/aiAgentVersion, transferredToUserId, followUpId)
-// deliberately not declared — Phase 5 (voice agent port), out of scope for
-// this human-calling-only slice of Phase 3d. The real table has them; a
-// human-logged call just leaves them at their Prisma-side defaults.
 export const crmCalls = crmSchema.table("Call", {
   id: text("id").primaryKey(),
   leadId: text("leadId"),
@@ -383,6 +405,19 @@ export const crmCalls = crmSchema.table("Call", {
   recordingSid: text("recordingSid"),
   fromNumber: text("fromNumber"),
   toNumber: text("toNumber"),
+  // AI Voice Agent fields (Phase 5) — supplementary to the human-picked
+  // outcome/notes above, never overwritten by them. A human-logged call
+  // (Phase 3d) just leaves all of these null.
+  callMode: crmCallMode("callMode").notNull().default("HUMAN"),
+  transcript: jsonb("transcript"),
+  aiStructured: jsonb("aiStructured"),
+  aiMetrics: jsonb("aiMetrics"),
+  aiSummary: text("aiSummary"),
+  aiSentiment: crmCallSentiment("aiSentiment"),
+  aiIntentTags: text("aiIntentTags").array().notNull().default([]),
+  aiAgentVersion: text("aiAgentVersion"),
+  transferredToUserId: text("transferredToUserId"),
+  followUpId: text("followUpId"),
 });
 
 export const crmMessageLogs = crmSchema.table("MessageLog", {
