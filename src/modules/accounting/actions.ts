@@ -28,6 +28,7 @@ import { createExpense, approveExpense, rejectExpense, cancelExpense, ExpenseErr
 import { createLoan, recordLoanRepayment, cancelLoanRepayment, cancelLoan, recordLoanFee, recordLoanTopUp, cancelLoanTransaction, LoanError } from "@/lib/accounting/loans";
 import { createFixedAsset, postDepreciation, disposeFixedAsset, cancelDepreciationEntry, cancelFixedAsset, FixedAssetError } from "@/lib/accounting/fixed-assets";
 import { createStockValuation, deleteStockValuationDraft, postStockValuation, cancelStockValuation, StockValuationError } from "@/lib/accounting/stock-valuation";
+import { saveCustomReportDefinition, deleteCustomReportDefinition, CustomReportError } from "@/lib/accounting/custom-report";
 import { createOtherIncome, approveOtherIncome, rejectOtherIncome, cancelOtherIncome, OtherIncomeError } from "@/lib/accounting/other-income";
 import { createBankAccount, updateBankAccountDetails, changeOpeningBalance, setBankAccountActive, BankAccountError } from "@/lib/accounting/bank-accounts";
 import { transferCheque, reopenCheque, ChequeError } from "@/lib/accounting/cheques";
@@ -1637,6 +1638,54 @@ export async function cancelStockValuationAction(input: z.infer<typeof cancelSto
     return { ok: true };
   } catch (e) {
     if (e instanceof StockValuationError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+// ---------- Custom Report (Phase 4f part 4) ----------
+
+const saveCustomReportSchema = z.object({
+  name: z.string().min(1, "Give this report a name."),
+  columns: z.array(z.string()).min(1, "Pick at least one column."),
+  transactionTypes: z.array(z.string()).optional(),
+  partyContains: z.string().optional(),
+  minAmount: z.string().optional(),
+  maxAmount: z.string().optional(),
+});
+
+export async function saveCustomReportAction(input: z.infer<typeof saveCustomReportSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = saveCustomReportSchema.parse(input);
+    await saveCustomReportDefinition({
+      name: data.name,
+      columns: data.columns,
+      transactionTypes: data.transactionTypes ?? [],
+      partyContains: data.partyContains || null,
+      minAmount: data.minAmount || null,
+      maxAmount: data.maxAmount || null,
+      createdById: user.crmUserId,
+      actorId: user.id,
+    });
+    revalidatePath("/accounting/reports");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof CustomReportError) return { ok: false, error: e.message };
+    return fail(e);
+  }
+}
+
+const deleteCustomReportSchema = z.object({ id: z.string().min(1) });
+
+export async function deleteCustomReportAction(input: z.infer<typeof deleteCustomReportSchema>): Promise<ActionResult> {
+  try {
+    const user = await requireAccountingIdentity();
+    const data = deleteCustomReportSchema.parse(input);
+    await deleteCustomReportDefinition({ id: data.id, deletedById: user.crmUserId, actorId: user.id });
+    revalidatePath("/accounting/reports");
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof CustomReportError) return { ok: false, error: e.message };
     return fail(e);
   }
 }

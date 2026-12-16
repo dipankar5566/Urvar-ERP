@@ -44,12 +44,14 @@ import { requireCompany } from "@/lib/accounting/company";
 import { financialYearOf } from "@/lib/accounting/fiscal";
 export { AGEING_BUCKET_KEYS, AGEING_BUCKET_LABELS } from "@/lib/accounting/financial-reports";
 import {
+  accountGroupBalances,
   accountsPayableAgeing,
   accountsReceivableAgeing,
   allPartiesSummary,
   balanceSheet,
   billWiseProfit,
   cashFlowSummary,
+  cashOnHandBalance,
   dayBookMoneyFlow,
   discountReport,
   expenseCategoryReport,
@@ -73,6 +75,8 @@ import {
   trialBalance,
 } from "@/lib/accounting/financial-reports";
 import { gstr1Report, gstr2Report, gstr3bReport, gstTaxRateReport } from "@/lib/accounting/gstr-reports";
+import { allTransactionsReport, itemwiseTransactionReport, purchaseReport, saleReport, salePurchaseByParty } from "@/lib/accounting/transaction-reports";
+import { listCustomReportDefinitions, runCustomReport } from "@/lib/accounting/custom-report";
 import { outstandingOnInvoice } from "@/lib/accounting/receipts";
 import { outstandingOnPurchaseInvoice } from "@/lib/accounting/supplier-payments";
 import { loanAccountSummary, loanStatement, outstandingPrincipal } from "@/lib/accounting/loans";
@@ -996,7 +1000,20 @@ export const GST_REPORTS = [
 ] as const;
 export type GstReportId = (typeof GST_REPORTS)[number]["id"];
 
-export type AnyReportId = CoreReportId | PartyItemReportId | GstReportId;
+/** Phase 4f part 4 — the transaction-feed reports and the custom-report builder. */
+export const TRANSACTION_REPORTS = [
+  { id: "sale-report", title: "Sale Report", needs: "range" },
+  { id: "purchase-report", title: "Purchase Report", needs: "range" },
+  { id: "all-transactions", title: "All Transactions Report", needs: "range" },
+  { id: "itemwise-transaction", title: "Itemwise Transaction Report", needs: "range" },
+  { id: "sale-purchase-by-party", title: "Sale Purchase By Party", needs: "range" },
+  { id: "bank-report", title: "Bank Report", needs: "asOf" },
+  { id: "cash-bank-assets", title: "Cash, Bank and Assets", needs: "asOf" },
+  { id: "custom-report", title: "Custom Report", needs: "custom" },
+] as const;
+export type TransactionReportId = (typeof TRANSACTION_REPORTS)[number]["id"];
+
+export type AnyReportId = CoreReportId | PartyItemReportId | GstReportId | TransactionReportId;
 
 export type ReportParams = {
   from?: Date;
@@ -1006,6 +1023,7 @@ export type ReportParams = {
   partyId?: string;
   partyType?: "CUSTOMER" | "SUPPLIER";
   loanId?: string;
+  custom?: { columns: string[]; transactionTypes?: string[]; partyContains?: string; minAmount?: string; maxAmount?: string };
 };
 
 /** Customer/supplier id+name options for the Party Statement / Party Report By Item pickers. */
@@ -1086,5 +1104,36 @@ export async function getReportData(reportId: AnyReportId, params: ReportParams)
       return { kind: "sheets" as const, sheets: await gstr2Report(params.from!, params.to!, db) };
     case "gstr3b":
       return { kind: "sheets" as const, sheets: await gstr3bReport(params.from!, params.to!, db) };
+    case "sale-report":
+      return { kind: "sale-report" as const, result: await saleReport(params.from!, params.to!, db) };
+    case "purchase-report":
+      return { kind: "purchase-report" as const, result: await purchaseReport(params.from!, params.to!, db) };
+    case "all-transactions":
+      return { kind: "all-transactions" as const, rows: await allTransactionsReport(params.from!, params.to!, db) };
+    case "itemwise-transaction":
+      return { kind: "itemwise-transaction" as const, rows: await itemwiseTransactionReport(params.from!, params.to!, db) };
+    case "sale-purchase-by-party":
+      return { kind: "sale-purchase-by-party" as const, rows: await salePurchaseByParty(params.from!, params.to!, db) };
+    case "bank-report": {
+      const result = await accountGroupBalances("1120", params.asOf!, db);
+      return { kind: "account-group" as const, result };
+    }
+    case "cash-bank-assets": {
+      const [cash, bank, fixedAssets, loans] = await Promise.all([
+        cashOnHandBalance(params.asOf!, db),
+        accountGroupBalances("1120", params.asOf!, db),
+        accountGroupBalances("1200", params.asOf!, db),
+        accountGroupBalances("2220", params.asOf!, db),
+      ]);
+      return { kind: "cash-bank-assets" as const, result: { cash, bank, fixedAssets, loans } };
+    }
+    case "custom-report":
+      return params.custom
+        ? { kind: "custom-report" as const, result: await runCustomReport(params.from!, params.to!, params.custom.columns, params.custom, db) }
+        : { kind: "custom-report" as const, result: null };
   }
+}
+
+export async function getSavedCustomReports(createdById: string) {
+  return listCustomReportDefinitions(createdById, db);
 }

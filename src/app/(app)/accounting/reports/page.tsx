@@ -1,9 +1,12 @@
-// Phase 4f parts 1-2 (unification roadmap) — core financial statements plus
-// party/item/business reports. Ported in spirit from
+// Phase 4f (unification roadmap) — core financial statements, party/item/
+// business reports, GST registers/returns, transaction feeds and the
+// custom-report builder. Ported in spirit from
 // D:\urvar-crm\src\app\(dashboard)\accounting\reports\. A pure server
 // component: filters are a plain GET <form>, report switching is plain
 // links, both reading/writing the URL — no client JS needed, same
-// "filters live in the URL" convention as the inventory ledger page.
+// "filters live in the URL" convention as the inventory ledger page. The
+// custom-report save/delete buttons are the one piece of client JS on this
+// page (CustomReportActions, a small client component for the mutations).
 import React from "react";
 import Link from "next/link";
 import { requireCapability } from "@/lib/session";
@@ -16,19 +19,24 @@ import {
   CORE_REPORTS,
   GST_REPORTS,
   PARTY_ITEM_REPORTS,
+  TRANSACTION_REPORTS,
   getCustomerPartyOptions,
   getLoans,
   getPostableAccounts,
   getReportData,
+  getSavedCustomReports,
   getSupplierPartyOptions,
   type AnyReportId,
 } from "@/modules/accounting/queries";
+import { CUSTOM_REPORT_COLUMNS, CUSTOM_REPORT_TRANSACTION_TYPES } from "@/lib/accounting/custom-report";
 import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { SaveCustomReportForm, DeleteSavedReportButton } from "./custom-report-actions";
 
-const ALL_REPORTS = [...CORE_REPORTS, ...PARTY_ITEM_REPORTS, ...GST_REPORTS];
+const ALL_REPORTS = [...CORE_REPORTS, ...PARTY_ITEM_REPORTS, ...GST_REPORTS, ...TRANSACTION_REPORTS];
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+const many = (v: string | string[] | undefined) => (Array.isArray(v) ? v : v ? [v] : []);
 const dmy = (stored: string) => localDateISO(parseStoredDate(stored));
 const isReportId = (v: string | undefined): v is AnyReportId => !!v && ALL_REPORTS.some((r) => r.id === v);
 
@@ -36,8 +44,12 @@ function monthStart(d: Date): string {
   return localDateISO(new Date(d.getFullYear(), d.getMonth(), 1));
 }
 
+function exportHref(base: Record<string, string>, format: string): string {
+  return `/api/accounting/reports/export?${new URLSearchParams({ ...base, format }).toString()}`;
+}
+
 export default async function ReportsPage(props: PageProps<"/accounting/reports">) {
-  await requireCapability("accounts");
+  const user = await requireCapability("accounts");
   const sp = await props.searchParams;
 
   const today = localDateISO();
@@ -51,14 +63,20 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
   const partyType = one(sp.partyType) === "SUPPLIER" ? ("SUPPLIER" as const) : ("CUSTOMER" as const);
   const partyId = one(sp.partyId);
   const loanId = one(sp.loanId);
+  const customColumns = many(sp.columns);
+  const customTypes = many(sp.types);
+  const partyContains = one(sp.partyContains) ?? "";
+  const minAmount = one(sp.minAmount) ?? "";
+  const maxAmount = one(sp.maxAmount) ?? "";
 
-  const needsRange = report.needs === "range" || report.needs === "accountRange" || report.needs === "partyRange" || report.needs === "customerRange" || report.needs === "loanRange";
+  const needsRange = report.needs === "range" || report.needs === "accountRange" || report.needs === "partyRange" || report.needs === "customerRange" || report.needs === "loanRange" || report.needs === "custom";
 
-  const [accounts, customers, suppliers, loans] = await Promise.all([
+  const [accounts, customers, suppliers, loans, savedCustomReports] = await Promise.all([
     report.needs === "accountRange" ? getPostableAccounts() : Promise.resolve([]),
     report.needs === "partyRange" || report.needs === "customerRange" ? getCustomerPartyOptions() : Promise.resolve([]),
     report.needs === "partyRange" ? getSupplierPartyOptions() : Promise.resolve([]),
     report.needs === "loanRange" ? getLoans() : Promise.resolve([]),
+    report.needs === "custom" && user.crmUserId ? getSavedCustomReports(user.crmUserId) : Promise.resolve([]),
   ]);
 
   const data = await getReportData(reportId, {
@@ -69,7 +87,14 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
     partyId: report.needs === "partyRange" ? partyId : report.needs === "customerRange" ? partyId : undefined,
     partyType: report.needs === "partyRange" ? partyType : undefined,
     loanId: report.needs === "loanRange" ? loanId : undefined,
+    custom: report.needs === "custom" && customColumns.length > 0 ? { columns: customColumns, transactionTypes: customTypes, partyContains, minAmount, maxAmount } : undefined,
   });
+
+  const exportParams: Record<string, string> = { report: reportId, asOf, from, to };
+  if (accountId) exportParams.accountId = accountId;
+  if (partyId) exportParams.partyId = partyId;
+  if (report.needs === "partyRange") exportParams.partyType = partyType;
+  if (loanId) exportParams.loanId = loanId;
 
   return (
     <div className="space-y-6">
@@ -84,6 +109,7 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
             ["Financial statements", CORE_REPORTS],
             ["Party, item & business", PARTY_ITEM_REPORTS],
             ["GST", GST_REPORTS],
+            ["Transactions & custom", TRANSACTION_REPORTS],
           ] as const).map(([label, group]) => (
             <div key={label}>
               <div className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</div>
@@ -197,10 +223,58 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
                     </select>
                   </label>
                 )}
+                {report.needs === "custom" && (
+                  <>
+                    <fieldset className="text-sm">
+                      <legend className="mb-1 text-xs text-muted-foreground">Columns</legend>
+                      <div className="flex max-w-xl flex-wrap gap-x-3 gap-y-1">
+                        {CUSTOM_REPORT_COLUMNS.map((c) => (
+                          <label key={c.key} className="flex items-center gap-1 text-xs">
+                            <input type="checkbox" name="columns" value={c.key} defaultChecked={customColumns.length === 0 || customColumns.includes(c.key)} />
+                            {c.label}
+                          </label>
+                        ))}
+                      </div>
+                    </fieldset>
+                    <fieldset className="text-sm">
+                      <legend className="mb-1 text-xs text-muted-foreground">Transaction types</legend>
+                      <div className="flex max-w-md flex-wrap gap-x-3 gap-y-1">
+                        {CUSTOM_REPORT_TRANSACTION_TYPES.map((t) => (
+                          <label key={t} className="flex items-center gap-1 text-xs">
+                            <input type="checkbox" name="types" value={t} defaultChecked={customTypes.includes(t)} />
+                            {t}
+                          </label>
+                        ))}
+                      </div>
+                    </fieldset>
+                    <label className="text-sm">
+                      <span className="mb-1 block text-xs text-muted-foreground">Party contains</span>
+                      <input type="text" name="partyContains" defaultValue={partyContains} className="h-9 rounded-md border bg-background px-2 text-sm" />
+                    </label>
+                    <label className="text-sm">
+                      <span className="mb-1 block text-xs text-muted-foreground">Min amount</span>
+                      <input type="number" step="0.01" name="minAmount" defaultValue={minAmount} className="h-9 w-28 rounded-md border bg-background px-2 text-sm" />
+                    </label>
+                    <label className="text-sm">
+                      <span className="mb-1 block text-xs text-muted-foreground">Max amount</span>
+                      <input type="number" step="0.01" name="maxAmount" defaultValue={maxAmount} className="h-9 w-28 rounded-md border bg-background px-2 text-sm" />
+                    </label>
+                  </>
+                )}
                 <button type="submit" className="h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground">
                   Apply
                 </button>
               </form>
+              {report.needs !== "custom" && report.needs !== "none" && (
+                <div className="ml-auto flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">Export:</span>
+                  {["csv", "xlsx", "pdf"].map((fmt) => (
+                    <a key={fmt} href={exportHref(exportParams, fmt)} className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted">
+                      {fmt.toUpperCase()}
+                    </a>
+                  ))}
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -1222,6 +1296,382 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
                   </Card>
                 );
               })}
+            </div>
+          )}
+
+          {data?.kind === "sale-report" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Invoice</TableHead>
+                      <TableHead>Party</TableHead>
+                      <TableHead>Payment Type</TableHead>
+                      <TableHead className="text-right">Total</TableHead>
+                      <TableHead className="text-right">Received</TableHead>
+                      <TableHead className="text-right">Balance Due</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.result.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                          No sales invoices between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.result.rows.map((r) => (
+                      <TableRow key={r.invoiceId}>
+                        <TableCell>{dmy(r.date)}</TableCell>
+                        <TableCell>{r.invoiceNumber}</TableCell>
+                        <TableCell>{r.partyName}</TableCell>
+                        <TableCell className="text-muted-foreground">{r.paymentType}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.totalAmount)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.receivedAmount)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.balanceDue)}</TableCell>
+                      </TableRow>
+                    ))}
+                    {data.result.rows.length > 0 && (
+                      <TableRow className="font-medium">
+                        <TableCell colSpan={4}>Total</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.totals.totalAmount)}</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.totals.receivedAmount)}</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.totals.totalAmount.minus(data.result.totals.receivedAmount))}</TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "purchase-report" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Invoice</TableHead>
+                      <TableHead>Party</TableHead>
+                      <TableHead>Payment Type</TableHead>
+                      <TableHead className="text-right">Total</TableHead>
+                      <TableHead className="text-right">Paid</TableHead>
+                      <TableHead className="text-right">Balance Due</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.result.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                          No purchase invoices between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.result.rows.map((r) => (
+                      <TableRow key={r.invoiceId}>
+                        <TableCell>{dmy(r.date)}</TableCell>
+                        <TableCell>{r.invoiceNumber}</TableCell>
+                        <TableCell>{r.partyName}</TableCell>
+                        <TableCell className="text-muted-foreground">{r.paymentType}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.totalAmount)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.paidAmount)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.balanceDue)}</TableCell>
+                      </TableRow>
+                    ))}
+                    {data.result.rows.length > 0 && (
+                      <TableRow className="font-medium">
+                        <TableCell colSpan={4}>Total</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.totals.totalAmount)}</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.totals.paidAmount)}</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.totals.totalAmount.minus(data.result.totals.paidAmount))}</TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "all-transactions" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Reference</TableHead>
+                      <TableHead>Party</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead className="text-right">Total</TableHead>
+                      <TableHead>Payment Type</TableHead>
+                      <TableHead className="text-right">Paid</TableHead>
+                      <TableHead className="text-right">Received</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
+                          No transactions between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r, i) => (
+                      <TableRow key={i}>
+                        <TableCell>{dmy(r.date)}</TableCell>
+                        <TableCell>{r.referenceNo ?? ""}</TableCell>
+                        <TableCell>{r.partyName ?? ""}</TableCell>
+                        <TableCell className="text-muted-foreground">{r.transactionType}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.total)}</TableCell>
+                        <TableCell>{r.paymentType ?? ""}</TableCell>
+                        <TableCell className="text-right">{r.paid ? formatInr(r.paid) : ""}</TableCell>
+                        <TableCell className="text-right">{r.received ? formatInr(r.received) : ""}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "itemwise-transaction" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Txn No</TableHead>
+                      <TableHead>Party</TableHead>
+                      <TableHead>Item</TableHead>
+                      <TableHead>HSN</TableHead>
+                      <TableHead className="text-right">Quantity</TableHead>
+                      <TableHead className="text-right">Unit Price</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead className="text-right">Amount</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={9} className="py-8 text-center text-sm text-muted-foreground">
+                          No lines between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r, i) => (
+                      <TableRow key={i}>
+                        <TableCell>{dmy(r.date)}</TableCell>
+                        <TableCell>{r.txnNumber}</TableCell>
+                        <TableCell>{r.partyName ?? ""}</TableCell>
+                        <TableCell>{r.itemName}</TableCell>
+                        <TableCell>{r.hsnCode ?? ""}</TableCell>
+                        <TableCell className="text-right">{fmtQty(r.quantity.toNumber())}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.unitPrice)}</TableCell>
+                        <TableCell className="text-muted-foreground">{r.transactionType}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.amount)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "sale-purchase-by-party" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Party</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead className="text-right">Sale Total</TableHead>
+                      <TableHead className="text-right">Purchase Total</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
+                          No activity between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={`${r.partyType}-${r.partyId}`}>
+                        <TableCell>{r.partyName}</TableCell>
+                        <TableCell className="text-muted-foreground">{r.partyType === "CUSTOMER" ? "Customer" : "Supplier"}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.saleTotal)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.purchaseTotal)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "account-group" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Bank Account</TableHead>
+                      <TableHead className="text-right">Balance</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(!data.result || data.result.accounts.length === 0) && (
+                      <TableRow>
+                        <TableCell colSpan={2} className="py-8 text-center text-sm text-muted-foreground">
+                          No bank accounts as of {asOf}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.result?.accounts.map((a) => (
+                      <TableRow key={a.accountId}>
+                        <TableCell>
+                          {a.code} {a.name}
+                        </TableCell>
+                        <TableCell className="text-right">{formatInr(a.balance)}</TableCell>
+                      </TableRow>
+                    ))}
+                    {data.result && data.result.accounts.length > 0 && (
+                      <TableRow className="font-medium">
+                        <TableCell>Total</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.total)}</TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "cash-bank-assets" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Group</TableHead>
+                      <TableHead>Account</TableHead>
+                      <TableHead className="text-right">Balance</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.result.cash && (
+                      <TableRow>
+                        <TableCell>Cash In Hand</TableCell>
+                        <TableCell>
+                          {data.result.cash.code} {data.result.cash.name}
+                        </TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.cash.balance)}</TableCell>
+                      </TableRow>
+                    )}
+                    {([
+                      ["Bank Accounts", data.result.bank],
+                      ["Fixed Assets", data.result.fixedAssets],
+                      ["Loan Accounts", data.result.loans],
+                    ] as const).map(([label, group]) =>
+                      group ? (
+                        <React.Fragment key={label}>
+                          {group.accounts.map((a) => (
+                            <TableRow key={a.accountId}>
+                              <TableCell>{label}</TableCell>
+                              <TableCell>
+                                {a.code} {a.name}
+                              </TableCell>
+                              <TableCell className="text-right">{formatInr(a.balance)}</TableCell>
+                            </TableRow>
+                          ))}
+                          <TableRow className="font-medium">
+                            <TableCell>{label}</TableCell>
+                            <TableCell>Total {label}</TableCell>
+                            <TableCell className="text-right">{formatInr(group.total)}</TableCell>
+                          </TableRow>
+                        </React.Fragment>
+                      ) : null,
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "custom-report" && (
+            <div className="space-y-4">
+              <Card>
+                <CardContent className="space-y-3 py-4">
+                  <div className="text-sm font-semibold">Save this report</div>
+                  <SaveCustomReportForm
+                    columns={customColumns}
+                    transactionTypes={customTypes}
+                    partyContains={partyContains}
+                    minAmount={minAmount}
+                    maxAmount={maxAmount}
+                  />
+                  {savedCustomReports.length > 0 && (
+                    <div className="space-y-1 border-t pt-3">
+                      <div className="text-xs font-medium text-muted-foreground">Saved reports</div>
+                      {savedCustomReports.map((r) => {
+                        const params = new URLSearchParams({ report: "custom-report", from, to, partyContains: r.partyContains ?? "", minAmount: r.minAmount ?? "", maxAmount: r.maxAmount ?? "" });
+                        for (const c of r.columns) params.append("columns", c);
+                        for (const t of r.transactionTypes) params.append("types", t);
+                        return (
+                          <div key={r.id} className="flex items-center justify-between gap-2 text-sm">
+                            <Link href={`?${params.toString()}`} className="hover:underline">
+                              {r.name}
+                            </Link>
+                            <DeleteSavedReportButton id={r.id} />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardContent className="p-0">
+                  {!data.result ? (
+                    <div className="py-12 text-center text-sm text-muted-foreground">Pick at least one column above and press Apply.</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            {data.result.columns.map((c) => (
+                              <TableHead key={c.key}>{c.label}</TableHead>
+                            ))}
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {data.result.rows.length === 0 && (
+                            <TableRow>
+                              <TableCell colSpan={data.result.columns.length} className="py-8 text-center text-sm text-muted-foreground">
+                                No matching transactions between {from} and {to}.
+                              </TableCell>
+                            </TableRow>
+                          )}
+                          {data.result.rows.map((row, i) => (
+                            <TableRow key={i}>
+                              {data.result.columns.map((c) => (
+                                <TableCell key={c.key}>{row[c.label]}</TableCell>
+                              ))}
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
             </div>
           )}
         </div>

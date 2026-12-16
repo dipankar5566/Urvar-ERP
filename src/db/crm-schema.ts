@@ -1275,3 +1275,22 @@ export const crmStockValuationLines = crmSchema.table("StockValuationLine", {
   costSource: text("costSource").notNull(),
   value: numeric("value", { precision: 14, scale: 2 }).notNull(),
 });
+
+// Phase 4f part 4 — a saved custom-report definition (column picks + filters
+// over the All Transactions dataset), one per user. Already exists live at
+// 0 rows (confirmed by information_schema introspection, 2026-12-17) — CRM's
+// own app created it via Prisma migrate before the Phase 2 schema move, same
+// situation as the Phase 4e tables. `columns`/`transactionTypes` are
+// Postgres text[], Prisma's String[] mapping.
+export const crmCustomReportDefinitions = crmSchema.table("CustomReportDefinition", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  columns: text("columns").array().notNull(),
+  transactionTypes: text("transactionTypes").array().notNull(),
+  partyContains: text("partyContains"),
+  minAmount: numeric("minAmount", { precision: 14, scale: 2 }),
+  maxAmount: numeric("maxAmount", { precision: 14, scale: 2 }),
+  createdById: text("createdById").notNull(),
+  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+});
