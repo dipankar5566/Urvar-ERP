@@ -45,6 +45,7 @@ import {
   HandCoins,
   Building2,
   ClipboardList,
+  FileBarChart,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
@@ -93,6 +94,7 @@ const NAV = [
   { href: "/accounting/loans", label: "Loans", icon: HandCoins, capability: "accounts" as Capability },
   { href: "/accounting/fixed-assets", label: "Fixed Assets", icon: Building2, capability: "accounts" as Capability },
   { href: "/accounting/stock-valuation", label: "Stock Valuation", icon: ClipboardList, capability: "accounts" as Capability },
+  { href: "/accounting/reports", label: "Accounting Reports", icon: FileBarChart, capability: "accounts" as Capability },
   { href: "/masters", label: "Masters", icon: Settings2, adminOnly: true },
 ];
 

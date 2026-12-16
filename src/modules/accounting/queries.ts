@@ -42,7 +42,7 @@ import { batchDispatches, batches, lots, purchaseOrders, vendors } from "@/db/sc
 import { validateAccountMappings } from "@/lib/accounting/account-map";
 import { requireCompany } from "@/lib/accounting/company";
 import { financialYearOf } from "@/lib/accounting/fiscal";
-import { profitAndLoss } from "@/lib/accounting/financial-reports";
+import { balanceSheet, cashFlowSummary, dayBookMoneyFlow, generalLedger, journalEntryReport, profitAndLoss, trialBalance } from "@/lib/accounting/financial-reports";
 import { outstandingOnInvoice } from "@/lib/accounting/receipts";
 import { outstandingOnPurchaseInvoice } from "@/lib/accounting/supplier-payments";
 import { outstandingPrincipal } from "@/lib/accounting/loans";
@@ -916,3 +916,38 @@ export async function getStockValuationDetail(valuationId: string) {
 }
 
 export type StockValuationDetail = NonNullable<Awaited<ReturnType<typeof getStockValuationDetail>>>;
+
+// ---------------------------------------------------------------- Reports (Phase 4f part 1 — core financial statements)
+
+export const CORE_REPORTS = [
+  { id: "trial-balance", title: "Trial Balance", needs: "asOf" },
+  { id: "balance-sheet", title: "Balance Sheet", needs: "asOf" },
+  { id: "profit-and-loss", title: "Profit and Loss", needs: "range" },
+  { id: "general-ledger", title: "Account Statement", needs: "accountRange" },
+  { id: "day-book", title: "Day Book", needs: "range" },
+  { id: "cash-flow", title: "Cash Flow Summary", needs: "range" },
+  { id: "journal-entry", title: "Journal Entry Report", needs: "range" },
+] as const;
+export type CoreReportId = (typeof CORE_REPORTS)[number]["id"];
+
+export type ReportParams = { from?: Date; to?: Date; asOf?: Date; accountId?: string };
+
+/** One dispatcher per report id, matching CRM's report-registry.ts pattern — each entry is a thin adapter over an existing financial-reports.ts function. */
+export async function getReportData(reportId: CoreReportId, params: ReportParams) {
+  switch (reportId) {
+    case "trial-balance":
+      return { kind: "trial-balance" as const, rows: await trialBalance(params.asOf!, db) };
+    case "balance-sheet":
+      return { kind: "balance-sheet" as const, result: await balanceSheet(params.asOf!, db) };
+    case "profit-and-loss":
+      return { kind: "profit-and-loss" as const, result: await profitAndLoss(params.from!, params.to!, db) };
+    case "general-ledger":
+      return params.accountId ? { kind: "general-ledger" as const, result: await generalLedger(params.accountId, params.from!, params.to!, db) } : { kind: "general-ledger" as const, result: null };
+    case "day-book":
+      return { kind: "day-book" as const, result: await dayBookMoneyFlow(params.from!, params.to!, db) };
+    case "cash-flow":
+      return { kind: "cash-flow" as const, result: await cashFlowSummary(params.from!, params.to!, db) };
+    case "journal-entry":
+      return { kind: "journal-entry" as const, rows: await journalEntryReport(params.from!, params.to!, db) };
+  }
+}
