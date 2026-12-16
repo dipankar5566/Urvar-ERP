@@ -114,11 +114,9 @@ const BASE_TOOLS: ChatCompletionTool[] = [
     },
   },
   // See CRM's own crm-tools.ts comment history for why this was withdrawn
-  // and re-enabled once (2026-09-10/11) — the route it depends on
-  // (/api/voice/plivo/transfer) is Phase 5 scope beyond this release and is
-  // NOT yet ported, so this tool is schema-present but execution-time
-  // refused below until that route exists. `AI_TRANSFER_ENABLED=false`
-  // additionally withdraws it without a deploy, same as CRM.
+  // and re-enabled once (2026-09-10/11). /api/voice/plivo/transfer (the
+  // route it depends on) is now ported (Phase 5 release 2).
+  // `AI_TRANSFER_ENABLED=false` withdraws it without a deploy, same as CRM.
   {
     type: "function",
     function: {
@@ -419,13 +417,8 @@ export async function executeCrmTool(
       // Ensures the rep has a SIP Endpoint before the transfer XML tries to
       // dial it — same reuse as the existing human-initiated call flow.
       await getOrCreateEndpoint(repErpUserId);
-      // NOTE: /api/voice/plivo/transfer does not exist yet in ERP (it's the
-      // route CRM's own ai-transfer flow posts to) — porting it is tracked
-      // as a follow-up, not silently dropped. Until it exists, Plivo's
-      // transfer REST call below will fail (404 on the callback URL when
-      // Plivo tries to execute it), surfacing as a stalled turn — same
-      // "say something, don't go silent" guard server.ts already has for
-      // any agent-turn failure.
+      // /api/voice/plivo/transfer (Phase 5 release 2) is the alegUrl Plivo
+      // hits to build the actual <Dial> to the rep's SIP endpoint.
       await plivoClient.calls.transfer(ctx.providerCallSid, {
         legs: "aleg",
         alegUrl: `${ctx.originUrl}/api/voice/plivo/transfer?callId=${ctx.callId}&repId=${repErpUserId}`,
