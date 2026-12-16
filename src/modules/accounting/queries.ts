@@ -55,6 +55,9 @@ import {
   expenseCategoryReport,
   expenseItemReport,
   generalLedger,
+  gstOutwardSupplyRegister,
+  gstTaxSummary,
+  hsnSummary,
   itemCategoryWiseProfitAndLoss,
   itemWiseDiscount,
   itemWiseProfitAndLoss,
@@ -69,6 +72,7 @@ import {
   tdsTcsReport,
   trialBalance,
 } from "@/lib/accounting/financial-reports";
+import { gstr1Report, gstr2Report, gstr3bReport, gstTaxRateReport } from "@/lib/accounting/gstr-reports";
 import { outstandingOnInvoice } from "@/lib/accounting/receipts";
 import { outstandingOnPurchaseInvoice } from "@/lib/accounting/supplier-payments";
 import { loanAccountSummary, loanStatement, outstandingPrincipal } from "@/lib/accounting/loans";
@@ -980,7 +984,19 @@ export const PARTY_ITEM_REPORTS = [
 ] as const;
 export type PartyItemReportId = (typeof PARTY_ITEM_REPORTS)[number]["id"];
 
-export type AnyReportId = CoreReportId | PartyItemReportId;
+/** Phase 4f part 3 — GST registers and returns. "for review, not for filing" — see gstr-reports.ts. */
+export const GST_REPORTS = [
+  { id: "gst-summary", title: "GST Summary", needs: "range" },
+  { id: "gst-outward-register", title: "Outward Supply Register", needs: "range" },
+  { id: "hsn-summary", title: "Sale Summary By HSN", needs: "range" },
+  { id: "gst-tax-rate", title: "GST Tax Rate Report", needs: "none" },
+  { id: "gstr1", title: "GSTR-1", needs: "range" },
+  { id: "gstr2", title: "GSTR-2", needs: "range" },
+  { id: "gstr3b", title: "GSTR-3B", needs: "range" },
+] as const;
+export type GstReportId = (typeof GST_REPORTS)[number]["id"];
+
+export type AnyReportId = CoreReportId | PartyItemReportId | GstReportId;
 
 export type ReportParams = {
   from?: Date;
@@ -1056,5 +1072,19 @@ export async function getReportData(reportId: AnyReportId, params: ReportParams)
       return params.loanId ? { kind: "loan-statement" as const, result: await loanStatement(params.loanId, params.from!, params.to!, db) } : { kind: "loan-statement" as const, result: null };
     case "loan-account-summary":
       return { kind: "loan-account-summary" as const, rows: await loanAccountSummary(params.asOf!, db) };
+    case "gst-summary":
+      return { kind: "gst-summary" as const, result: await gstTaxSummary(params.from!, params.to!, db) };
+    case "gst-outward-register":
+      return { kind: "gst-outward-register" as const, rows: await gstOutwardSupplyRegister(params.from!, params.to!, db) };
+    case "hsn-summary":
+      return { kind: "hsn-summary" as const, rows: await hsnSummary(params.from!, params.to!, db) };
+    case "gst-tax-rate":
+      return { kind: "sheets" as const, sheets: await gstTaxRateReport(db) };
+    case "gstr1":
+      return { kind: "sheets" as const, sheets: await gstr1Report(params.from!, params.to!, db) };
+    case "gstr2":
+      return { kind: "sheets" as const, sheets: await gstr2Report(params.from!, params.to!, db) };
+    case "gstr3b":
+      return { kind: "sheets" as const, sheets: await gstr3bReport(params.from!, params.to!, db) };
   }
 }

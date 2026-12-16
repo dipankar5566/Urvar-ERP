@@ -14,6 +14,7 @@ import {
   AGEING_BUCKET_KEYS,
   AGEING_BUCKET_LABELS,
   CORE_REPORTS,
+  GST_REPORTS,
   PARTY_ITEM_REPORTS,
   getCustomerPartyOptions,
   getLoans,
@@ -26,7 +27,7 @@ import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-const ALL_REPORTS = [...CORE_REPORTS, ...PARTY_ITEM_REPORTS];
+const ALL_REPORTS = [...CORE_REPORTS, ...PARTY_ITEM_REPORTS, ...GST_REPORTS];
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const dmy = (stored: string) => localDateISO(parseStoredDate(stored));
 const isReportId = (v: string | undefined): v is AnyReportId => !!v && ALL_REPORTS.some((r) => r.id === v);
@@ -82,6 +83,7 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
           {([
             ["Financial statements", CORE_REPORTS],
             ["Party, item & business", PARTY_ITEM_REPORTS],
+            ["GST", GST_REPORTS],
           ] as const).map(([label, group]) => (
             <div key={label}>
               <div className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</div>
@@ -1050,6 +1052,177 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
                 </Table>
               </CardContent>
             </Card>
+          )}
+
+          {data?.kind === "gst-summary" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead></TableHead>
+                      <TableHead className="text-right">CGST</TableHead>
+                      <TableHead className="text-right">SGST</TableHead>
+                      <TableHead className="text-right">IGST</TableHead>
+                      <TableHead className="text-right">Cess</TableHead>
+                      <TableHead className="text-right">Total</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <TableRow>
+                      <TableCell>Output tax (on sales)</TableCell>
+                      <TableCell className="text-right">{formatInr(data.result.outputCgst)}</TableCell>
+                      <TableCell className="text-right">{formatInr(data.result.outputSgst)}</TableCell>
+                      <TableCell className="text-right">{formatInr(data.result.outputIgst)}</TableCell>
+                      <TableCell className="text-right">{formatInr(data.result.outputCess)}</TableCell>
+                      <TableCell className="text-right font-medium">{formatInr(data.result.totalOutput)}</TableCell>
+                    </TableRow>
+                    <TableRow>
+                      <TableCell>Input tax credit (on purchases)</TableCell>
+                      <TableCell className="text-right">{formatInr(data.result.inputCgst)}</TableCell>
+                      <TableCell className="text-right">{formatInr(data.result.inputSgst)}</TableCell>
+                      <TableCell className="text-right">{formatInr(data.result.inputIgst)}</TableCell>
+                      <TableCell className="text-right">{formatInr(data.result.inputCess)}</TableCell>
+                      <TableCell className="text-right font-medium">{formatInr(data.result.totalInput)}</TableCell>
+                    </TableRow>
+                    <TableRow className="font-semibold">
+                      <TableCell colSpan={5}>{data.result.netPayable.isNegative() ? "Net credit carried forward" : "Net GST payable"}</TableCell>
+                      <TableCell className="text-right">{formatInr(data.result.netPayable.abs())}</TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "gst-outward-register" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Invoice</TableHead>
+                      <TableHead>Customer</TableHead>
+                      <TableHead>GSTIN</TableHead>
+                      <TableHead>Place of supply</TableHead>
+                      <TableHead>HSN</TableHead>
+                      <TableHead className="text-right">Taxable</TableHead>
+                      <TableHead className="text-right">Rate %</TableHead>
+                      <TableHead className="text-right">Total</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={9} className="py-8 text-center text-sm text-muted-foreground">
+                          No outward supplies between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r, i) => (
+                      <TableRow key={`${r.invoiceId}-${i}`}>
+                        <TableCell>{dmy(r.invoiceDate)}</TableCell>
+                        <TableCell>{r.invoiceNumber}</TableCell>
+                        <TableCell>{r.customerName}</TableCell>
+                        <TableCell>{r.customerGstin ?? "B2C"}</TableCell>
+                        <TableCell>{r.placeOfSupply}</TableCell>
+                        <TableCell>{r.hsnCode}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.taxableValue)}</TableCell>
+                        <TableCell className="text-right">{r.taxRatePercent.toString()}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.total)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "hsn-summary" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>HSN</TableHead>
+                      <TableHead className="text-right">Taxable</TableHead>
+                      <TableHead className="text-right">CGST</TableHead>
+                      <TableHead className="text-right">SGST</TableHead>
+                      <TableHead className="text-right">IGST</TableHead>
+                      <TableHead className="text-right">Cess</TableHead>
+                      <TableHead className="text-right">Total</TableHead>
+                      <TableHead className="text-right">Count</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
+                          No outward supplies between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.hsnCode}>
+                        <TableCell>{r.hsnCode}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.taxableValue)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.cgst)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.sgst)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.igst)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.cess)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.total)}</TableCell>
+                        <TableCell className="text-right">{r.count}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "sheets" && (
+            <div className="space-y-4">
+              <div className="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">For review, not for filing — cross-check against the GST portal before relying on it.</div>
+              {data.sheets.map((sheet) => {
+                const columns = sheet.rows.length > 0 ? Object.keys(sheet.rows[0]) : [];
+                return (
+                  <Card key={sheet.name}>
+                    <CardContent className="p-0">
+                      <div className="border-b px-4 py-2 text-sm font-semibold">{sheet.name}</div>
+                      {sheet.rows.length === 0 ? (
+                        <div className="py-6 text-center text-sm text-muted-foreground">No rows.</div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                {columns.map((c) => (
+                                  <TableHead key={c} className="whitespace-nowrap">
+                                    {c}
+                                  </TableHead>
+                                ))}
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {sheet.rows.map((row, i) => (
+                                <TableRow key={i}>
+                                  {columns.map((c) => (
+                                    <TableCell key={c} className="whitespace-nowrap text-right">
+                                      {row[c]}
+                                    </TableCell>
+                                  ))}
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
           )}
         </div>
       </div>

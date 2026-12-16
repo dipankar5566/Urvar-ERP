@@ -2,11 +2,10 @@
 // profitAndLoss() was ported first (Phase 4a/4e, for the Financial Periods
 // page and closeBooks()'s audit trail). Phase 4f part 1 added the core
 // financial statements (trial balance, general ledger, balance sheet, day
-// book, cash flow, journal entry report). Phase 4f part 2 adds party/item/
-// business reports: ageing, bill-wise profit, party statement/P&L/summary,
-// item P&L/discount, expense/other-income category+item breakdowns, and
-// TDS/TCS. GST registers/returns and the custom-report builder are still
-// later 4f parts.
+// book, cash flow, journal entry report). Phase 4f part 2 added party/item/
+// business reports. Phase 4f part 3 adds the GST registers (tax summary,
+// outward supply register, HSN summary) — GSTR-1/2/3B returns and the
+// custom-report builder are still later 4f parts.
 import { and, asc, eq, gt, gte, inArray, isNotNull, lte, ne } from "drizzle-orm";
 import type { DbOrTx } from "@/db";
 import {
@@ -24,6 +23,7 @@ import {
   crmSalesInvoices,
   crmSuppliers,
 } from "@/db/crm-schema";
+import { loadAccountMap, type AccountKey } from "./account-map";
 import { outstandingOnInvoice } from "./receipts";
 import { outstandingOnPurchaseInvoice } from "./supplier-payments";
 import { add, money, mul, percentOf, round, sub, sum, type Money } from "./money";
@@ -996,4 +996,146 @@ export async function tdsTcsReport(asOfDate: Date, db: DbOrTx): Promise<TdsTcsRo
       return { accountId: a.id, code: a.code, name: a.name, type: a.type as "ASSET" | "LIABILITY", balance: a.type === "ASSET" ? net : net.negated() };
     })
     .sort((a, b) => a.code.localeCompare(b.code));
+}
+
+// ------------------------------------------------------------ GST registers (Phase 4f part 3)
+
+export type GstTaxSummary = {
+  outputCgst: Money; outputSgst: Money; outputIgst: Money; outputCess: Money; totalOutput: Money;
+  inputCgst: Money; inputSgst: Money; inputIgst: Money; inputCess: Money; totalInput: Money;
+  netPayable: Money;
+};
+
+const OUTPUT_KEYS: AccountKey[] = ["GST_OUTPUT_CGST", "GST_OUTPUT_SGST", "GST_OUTPUT_IGST", "GST_OUTPUT_CESS"];
+const INPUT_KEYS: AccountKey[] = ["GST_INPUT_CGST", "GST_INPUT_SGST", "GST_INPUT_IGST", "GST_INPUT_CESS"];
+
+/** Output tax collected vs. input tax credit available over a date range, read directly off the GST ledger accounts — an internal register, not a filed return. */
+export async function gstTaxSummary(fromDate: Date, toDate: Date, db: DbOrTx): Promise<GstTaxSummary> {
+  const map = await loadAccountMap(db);
+  const ids = [...OUTPUT_KEYS, ...INPUT_KEYS].map((k) => map.get(k)).filter((id): id is string => !!id);
+  if (ids.length === 0) {
+    return { outputCgst: money(0), outputSgst: money(0), outputIgst: money(0), outputCess: money(0), totalOutput: money(0), inputCgst: money(0), inputSgst: money(0), inputIgst: money(0), inputCess: money(0), totalInput: money(0), netPayable: money(0) };
+  }
+
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const lines = await db
+    .select({ accountId: crmJournalLines.accountId, debit: crmJournalLines.debit, credit: crmJournalLines.credit })
+    .from(crmJournalLines)
+    .innerJoin(crmJournalEntries, eq(crmJournalEntries.id, crmJournalLines.entryId))
+    .where(and(inArray(crmJournalLines.accountId, ids), NOT_DRAFT, gte(crmJournalEntries.entryDate, fromIso), lte(crmJournalEntries.entryDate, toIso)));
+
+  const byAccount = new Map<string, { debit: Money; credit: Money }>();
+  for (const l of lines) {
+    const existing = byAccount.get(l.accountId) ?? { debit: money(0), credit: money(0) };
+    byAccount.set(l.accountId, { debit: add(existing.debit, l.debit), credit: add(existing.credit, l.credit) });
+  }
+
+  const outputOf = (key: AccountKey) => {
+    const id = map.get(key);
+    return id ? (byAccount.get(id)?.credit ?? money(0)) : money(0);
+  };
+  const inputOf = (key: AccountKey) => {
+    const id = map.get(key);
+    return id ? (byAccount.get(id)?.debit ?? money(0)) : money(0);
+  };
+
+  const outputCgst = outputOf("GST_OUTPUT_CGST");
+  const outputSgst = outputOf("GST_OUTPUT_SGST");
+  const outputIgst = outputOf("GST_OUTPUT_IGST");
+  const outputCess = outputOf("GST_OUTPUT_CESS");
+  const inputCgst = inputOf("GST_INPUT_CGST");
+  const inputSgst = inputOf("GST_INPUT_SGST");
+  const inputIgst = inputOf("GST_INPUT_IGST");
+  const inputCess = inputOf("GST_INPUT_CESS");
+
+  const totalOutput = sum([outputCgst, outputSgst, outputIgst, outputCess]);
+  const totalInput = sum([inputCgst, inputSgst, inputIgst, inputCess]);
+
+  return { outputCgst, outputSgst, outputIgst, outputCess, totalOutput, inputCgst, inputSgst, inputIgst, inputCess, totalInput, netPayable: sub(totalOutput, totalInput) };
+}
+
+export type OutwardSupplyRow = {
+  invoiceId: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  customerName: string;
+  customerGstin: string | null;
+  placeOfSupply: string;
+  hsnCode: string;
+  quantity: Money;
+  taxableValue: Money;
+  taxRatePercent: Money;
+  cgst: Money;
+  sgst: Money;
+  igst: Money;
+  cess: Money;
+  total: Money;
+};
+
+/** Line-level outward-supply detail for GSTR-1 preparation — every posted (non-cancelled, non-opening) sales invoice line in the range. Not a filed return. */
+export async function gstOutwardSupplyRegister(fromDate: Date, toDate: Date, db: DbOrTx): Promise<OutwardSupplyRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const items = await db
+    .select({
+      invoiceId: crmSalesInvoiceItems.invoiceId,
+      invoiceNumber: crmSalesInvoices.invoiceNumber,
+      invoiceDate: crmSalesInvoices.invoiceDate,
+      customerName: crmCustomers.name,
+      customerGstin: crmSalesInvoices.customerGstin,
+      placeOfSupply: crmSalesInvoices.placeOfSupply,
+      hsnCode: crmSalesInvoiceItems.hsnCode,
+      quantity: crmSalesInvoiceItems.quantity,
+      taxableValue: crmSalesInvoiceItems.taxableValue,
+      taxRatePercent: crmSalesInvoiceItems.taxRatePercent,
+      cgst: crmSalesInvoiceItems.cgstAmount,
+      sgst: crmSalesInvoiceItems.sgstAmount,
+      igst: crmSalesInvoiceItems.igstAmount,
+      cess: crmSalesInvoiceItems.cessAmount,
+      total: crmSalesInvoiceItems.lineTotal,
+    })
+    .from(crmSalesInvoiceItems)
+    .innerJoin(crmSalesInvoices, eq(crmSalesInvoices.id, crmSalesInvoiceItems.invoiceId))
+    .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
+    .where(and(ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false), gte(crmSalesInvoices.invoiceDate, fromIso), lte(crmSalesInvoices.invoiceDate, toIso)))
+    .orderBy(asc(crmSalesInvoices.invoiceDate));
+
+  return items.map((item) => ({
+    invoiceId: item.invoiceId,
+    invoiceNumber: item.invoiceNumber,
+    invoiceDate: item.invoiceDate,
+    customerName: item.customerName,
+    customerGstin: item.customerGstin,
+    placeOfSupply: item.placeOfSupply,
+    hsnCode: item.hsnCode ?? "—",
+    quantity: money(item.quantity),
+    taxableValue: money(item.taxableValue),
+    taxRatePercent: money(item.taxRatePercent),
+    cgst: money(item.cgst),
+    sgst: money(item.sgst),
+    igst: money(item.igst),
+    cess: money(item.cess),
+    total: money(item.total),
+  }));
+}
+
+export type HsnSummaryRow = { hsnCode: string; taxableValue: Money; cgst: Money; sgst: Money; igst: Money; cess: Money; total: Money; count: number };
+
+/** gstOutwardSupplyRegister's line detail, aggregated by HSN — "Sale Summary By HSN". No SAC equivalent: Urvar sells physical goods, not services. */
+export async function hsnSummary(fromDate: Date, toDate: Date, db: DbOrTx): Promise<HsnSummaryRow[]> {
+  const rows = await gstOutwardSupplyRegister(fromDate, toDate, db);
+  const byHsn = new Map<string, HsnSummaryRow>();
+  for (const r of rows) {
+    const row = byHsn.get(r.hsnCode) ?? { hsnCode: r.hsnCode, taxableValue: money(0), cgst: money(0), sgst: money(0), igst: money(0), cess: money(0), total: money(0), count: 0 };
+    row.taxableValue = add(row.taxableValue, r.taxableValue);
+    row.cgst = add(row.cgst, r.cgst);
+    row.sgst = add(row.sgst, r.sgst);
+    row.igst = add(row.igst, r.igst);
+    row.cess = add(row.cess, r.cess);
+    row.total = add(row.total, r.total);
+    row.count += 1;
+    byHsn.set(r.hsnCode, row);
+  }
+  return [...byHsn.values()].sort((a, b) => b.taxableValue.comparedTo(a.taxableValue));
 }
