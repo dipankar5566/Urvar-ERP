@@ -1,21 +1,35 @@
-// Phase 4f part 1 (unification roadmap) — core financial statements.
-// Ported in spirit from D:\urvar-crm\src\app\(dashboard)\accounting\reports\.
-// A pure server component: filters are a plain GET <form>, report switching
-// is plain links, both reading/writing the URL — no client JS needed, same
+// Phase 4f parts 1-2 (unification roadmap) — core financial statements plus
+// party/item/business reports. Ported in spirit from
+// D:\urvar-crm\src\app\(dashboard)\accounting\reports\. A pure server
+// component: filters are a plain GET <form>, report switching is plain
+// links, both reading/writing the URL — no client JS needed, same
 // "filters live in the URL" convention as the inventory ledger page.
 import React from "react";
 import Link from "next/link";
 import { requireCapability } from "@/lib/session";
 import { localDateISO, parseStoredDate } from "@/lib/dates";
 import { formatInr, money } from "@/lib/accounting/money";
-import { CORE_REPORTS, getPostableAccounts, getReportData, type CoreReportId } from "@/modules/accounting/queries";
+import { fmtQty } from "@/lib/format";
+import {
+  AGEING_BUCKET_KEYS,
+  AGEING_BUCKET_LABELS,
+  CORE_REPORTS,
+  PARTY_ITEM_REPORTS,
+  getCustomerPartyOptions,
+  getLoans,
+  getPostableAccounts,
+  getReportData,
+  getSupplierPartyOptions,
+  type AnyReportId,
+} from "@/modules/accounting/queries";
 import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
+const ALL_REPORTS = [...CORE_REPORTS, ...PARTY_ITEM_REPORTS];
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const dmy = (stored: string) => localDateISO(parseStoredDate(stored));
-const isReportId = (v: string | undefined): v is CoreReportId => !!v && CORE_REPORTS.some((r) => r.id === v);
+const isReportId = (v: string | undefined): v is AnyReportId => !!v && ALL_REPORTS.some((r) => r.id === v);
 
 function monthStart(d: Date): string {
   return localDateISO(new Date(d.getFullYear(), d.getMonth(), 1));
@@ -26,43 +40,66 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
   const sp = await props.searchParams;
 
   const today = localDateISO();
-  const reportId: CoreReportId = isReportId(one(sp.report)) ? (one(sp.report) as CoreReportId) : "trial-balance";
-  const report = CORE_REPORTS.find((r) => r.id === reportId)!;
+  const reportId: AnyReportId = isReportId(one(sp.report)) ? (one(sp.report) as AnyReportId) : "trial-balance";
+  const report = ALL_REPORTS.find((r) => r.id === reportId)!;
 
   const asOf = one(sp.asOf) || today;
   const from = one(sp.from) || monthStart(new Date());
   const to = one(sp.to) || today;
   const accountId = one(sp.accountId);
+  const partyType = one(sp.partyType) === "SUPPLIER" ? ("SUPPLIER" as const) : ("CUSTOMER" as const);
+  const partyId = one(sp.partyId);
+  const loanId = one(sp.loanId);
 
-  const accounts = report.needs === "accountRange" ? await getPostableAccounts() : [];
+  const needsRange = report.needs === "range" || report.needs === "accountRange" || report.needs === "partyRange" || report.needs === "customerRange" || report.needs === "loanRange";
+
+  const [accounts, customers, suppliers, loans] = await Promise.all([
+    report.needs === "accountRange" ? getPostableAccounts() : Promise.resolve([]),
+    report.needs === "partyRange" || report.needs === "customerRange" ? getCustomerPartyOptions() : Promise.resolve([]),
+    report.needs === "partyRange" ? getSupplierPartyOptions() : Promise.resolve([]),
+    report.needs === "loanRange" ? getLoans() : Promise.resolve([]),
+  ]);
 
   const data = await getReportData(reportId, {
     asOf: report.needs === "asOf" ? new Date(asOf) : undefined,
-    from: report.needs === "range" || report.needs === "accountRange" ? new Date(from) : undefined,
-    to: report.needs === "range" || report.needs === "accountRange" ? new Date(to) : undefined,
+    from: needsRange ? new Date(from) : undefined,
+    to: needsRange ? new Date(to) : undefined,
     accountId: report.needs === "accountRange" ? accountId : undefined,
+    partyId: report.needs === "partyRange" ? partyId : report.needs === "customerRange" ? partyId : undefined,
+    partyType: report.needs === "partyRange" ? partyType : undefined,
+    loanId: report.needs === "loanRange" ? loanId : undefined,
   });
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Reports</h1>
-        <p className="text-sm text-muted-foreground">Core financial statements, derived from posted journal lines. More reports land in later releases.</p>
+        <p className="text-sm text-muted-foreground">Core financial statements and party/item reports, derived from posted journal lines and documents. More reports land in later releases.</p>
       </div>
 
       <div className="flex flex-col gap-6 lg:flex-row">
-        <nav className="flex shrink-0 flex-row gap-1 overflow-x-auto lg:w-56 lg:flex-col lg:overflow-visible">
-          {CORE_REPORTS.map((r) => (
-            <Link
-              key={r.id}
-              href={`?${new URLSearchParams({ report: r.id, asOf, from, to }).toString()}`}
-              className={cn(
-                "whitespace-nowrap rounded-md px-3 py-2 text-sm hover:bg-muted",
-                r.id === reportId ? "bg-muted font-medium" : "text-muted-foreground",
-              )}
-            >
-              {r.title}
-            </Link>
+        <nav className="flex shrink-0 flex-col gap-4 lg:w-56">
+          {([
+            ["Financial statements", CORE_REPORTS],
+            ["Party, item & business", PARTY_ITEM_REPORTS],
+          ] as const).map(([label, group]) => (
+            <div key={label}>
+              <div className="mb-1 px-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</div>
+              <div className="flex flex-row flex-wrap gap-1 lg:flex-col lg:flex-nowrap">
+                {group.map((r) => (
+                  <Link
+                    key={r.id}
+                    href={`?${new URLSearchParams({ report: r.id, asOf, from, to }).toString()}`}
+                    className={cn(
+                      "whitespace-nowrap rounded-md px-3 py-2 text-sm hover:bg-muted",
+                      r.id === reportId ? "bg-muted font-medium" : "text-muted-foreground",
+                    )}
+                  >
+                    {r.title}
+                  </Link>
+                ))}
+              </div>
+            </div>
           ))}
         </nav>
 
@@ -77,7 +114,7 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
                     <input type="date" name="asOf" defaultValue={asOf} className="h-9 rounded-md border bg-background px-2 text-sm" />
                   </label>
                 )}
-                {(report.needs === "range" || report.needs === "accountRange") && (
+                {needsRange && (
                   <>
                     <label className="text-sm">
                       <span className="mb-1 block text-xs text-muted-foreground">From</span>
@@ -99,6 +136,60 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
                       {accounts.map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.code} {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {report.needs === "partyRange" && (
+                  <>
+                    <label className="text-sm">
+                      <span className="mb-1 block text-xs text-muted-foreground">Party type</span>
+                      <select name="partyType" defaultValue={partyType} className="h-9 rounded-md border bg-background px-2 text-sm">
+                        <option value="CUSTOMER">Customer</option>
+                        <option value="SUPPLIER">Supplier</option>
+                      </select>
+                    </label>
+                    <label className="text-sm">
+                      <span className="mb-1 block text-xs text-muted-foreground">Party</span>
+                      <select name="partyId" defaultValue={partyId ?? ""} className="h-9 min-w-[16rem] rounded-md border bg-background px-2 text-sm">
+                        <option value="" disabled>
+                          Select a party
+                        </option>
+                        {(partyType === "CUSTOMER" ? customers : suppliers).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
+                {report.needs === "customerRange" && (
+                  <label className="text-sm">
+                    <span className="mb-1 block text-xs text-muted-foreground">Customer</span>
+                    <select name="partyId" defaultValue={partyId ?? ""} className="h-9 min-w-[16rem] rounded-md border bg-background px-2 text-sm">
+                      <option value="" disabled>
+                        Select a customer
+                      </option>
+                      {customers.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {report.needs === "loanRange" && (
+                  <label className="text-sm">
+                    <span className="mb-1 block text-xs text-muted-foreground">Loan</span>
+                    <select name="loanId" defaultValue={loanId ?? ""} className="h-9 min-w-[16rem] rounded-md border bg-background px-2 text-sm">
+                      <option value="" disabled>
+                        Select a loan
+                      </option>
+                      {loans.map((l) => (
+                        <option key={l.loan.id} value={l.loan.id}>
+                          {l.loan.lenderName}
                         </option>
                       ))}
                     </select>
@@ -425,6 +516,534 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
                         </TableCell>
                         <TableCell className="text-right">{l.debit.isZero() ? "" : formatInr(l.debit)}</TableCell>
                         <TableCell className="text-right">{l.credit.isZero() ? "" : formatInr(l.credit)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "ageing" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Party</TableHead>
+                      {AGEING_BUCKET_KEYS.map((k) => (
+                        <TableHead key={k} className="text-right">
+                          {AGEING_BUCKET_LABELS[k]}
+                        </TableHead>
+                      ))}
+                      <TableHead className="text-right">Total</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                          Nothing outstanding as of {asOf}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.partyId}>
+                        <TableCell>{r.partyName}</TableCell>
+                        {AGEING_BUCKET_KEYS.map((k) => (
+                          <TableCell key={k} className="text-right">
+                            {r.buckets[k].isZero() ? "" : formatInr(r.buckets[k])}
+                          </TableCell>
+                        ))}
+                        <TableCell className="text-right font-medium">{formatInr(r.total)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "sales-aging" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Invoice</TableHead>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Party</TableHead>
+                      <TableHead>Due date</TableHead>
+                      <TableHead className="text-right">Days overdue</TableHead>
+                      <TableHead>Bucket</TableHead>
+                      <TableHead className="text-right">Outstanding</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                          Nothing outstanding as of {asOf}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.invoiceId}>
+                        <TableCell>{r.invoiceNumber}</TableCell>
+                        <TableCell>{dmy(r.invoiceDate)}</TableCell>
+                        <TableCell>{r.customerName}</TableCell>
+                        <TableCell>{r.dueDate ? dmy(r.dueDate) : "—"}</TableCell>
+                        <TableCell className="text-right">{r.daysOverdue}</TableCell>
+                        <TableCell>{AGEING_BUCKET_LABELS[r.bucket]}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.outstanding)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "all-parties" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Party</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead className="text-right">Invoiced</TableHead>
+                      <TableHead className="text-right">Settled</TableHead>
+                      <TableHead className="text-right">Outstanding</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={5} className="py-8 text-center text-sm text-muted-foreground">
+                          No parties as of {asOf}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={`${r.partyType}-${r.partyId}`}>
+                        <TableCell>{r.partyName}</TableCell>
+                        <TableCell className="text-muted-foreground">{r.partyType === "CUSTOMER" ? "Customer" : "Supplier"}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.totalInvoiced)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.totalSettled)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.outstanding)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "party-statement" && (
+            <Card>
+              <CardContent className="p-0">
+                {!data.result ? (
+                  <div className="py-12 text-center text-sm text-muted-foreground">Select a party above.</div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Entry</TableHead>
+                        <TableHead>Narration</TableHead>
+                        <TableHead className="text-right">Debit</TableHead>
+                        <TableHead className="text-right">Credit</TableHead>
+                        <TableHead className="text-right">Balance</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      <TableRow>
+                        <TableCell colSpan={5} className="text-muted-foreground">
+                          Opening balance
+                        </TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.openingBalance)}</TableCell>
+                      </TableRow>
+                      {data.result.lines.map((l, i) => (
+                        <TableRow key={`${l.entryId}-${i}`}>
+                          <TableCell>{dmy(l.entryDate)}</TableCell>
+                          <TableCell>{l.entryNumber}</TableCell>
+                          <TableCell>{l.narration}</TableCell>
+                          <TableCell className="text-right">{l.debit.isZero() ? "" : formatInr(l.debit)}</TableCell>
+                          <TableCell className="text-right">{l.credit.isZero() ? "" : formatInr(l.credit)}</TableCell>
+                          <TableCell className="text-right">{formatInr(l.runningBalance)}</TableCell>
+                        </TableRow>
+                      ))}
+                      <TableRow className="font-medium">
+                        <TableCell colSpan={5}>Closing balance</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.closingBalance)}</TableCell>
+                      </TableRow>
+                    </TableBody>
+                  </Table>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "party-profit-loss" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Customer</TableHead>
+                      <TableHead className="text-right">Revenue</TableHead>
+                      <TableHead className="text-right">Estimated cost</TableHead>
+                      <TableHead className="text-right">Estimated margin</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
+                          No sales between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.customerId}>
+                        <TableCell>{r.customerName}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.revenue)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.estimatedCost)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.estimatedMargin)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "party-item-report" && (
+            <Card>
+              <CardContent className="p-0">
+                {!data.rows ? (
+                  <div className="py-12 text-center text-sm text-muted-foreground">Select a customer above.</div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Item</TableHead>
+                        <TableHead className="text-right">Quantity</TableHead>
+                        <TableHead className="text-right">Value</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {data.rows.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={3} className="py-8 text-center text-sm text-muted-foreground">
+                            No purchases between {from} and {to}.
+                          </TableCell>
+                        </TableRow>
+                      )}
+                      {data.rows.map((r, i) => (
+                        <TableRow key={r.productId ?? i}>
+                          <TableCell>{r.productName}</TableCell>
+                          <TableCell className="text-right">{fmtQty(r.quantity.toNumber())}</TableCell>
+                          <TableCell className="text-right">{formatInr(r.value)}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "bill-wise-profit" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Invoice</TableHead>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Party</TableHead>
+                      <TableHead className="text-right">Revenue</TableHead>
+                      <TableHead className="text-right">Estimated cost</TableHead>
+                      <TableHead className="text-right">Estimated margin</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-8 text-center text-sm text-muted-foreground">
+                          No invoices between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.invoiceId}>
+                        <TableCell>{r.invoiceNumber}</TableCell>
+                        <TableCell>{dmy(r.invoiceDate)}</TableCell>
+                        <TableCell>{r.customerName}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.revenue)}</TableCell>
+                        <TableCell className="text-right">{r.estimatedCost === null ? "Unknown" : formatInr(r.estimatedCost)}</TableCell>
+                        <TableCell className="text-right">{r.estimatedMargin === null ? "Unknown" : formatInr(r.estimatedMargin)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {(data?.kind === "item-profit-loss" || data?.kind === "item-category-profit-loss") && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{data.kind === "item-profit-loss" ? "Item" : "Category"}</TableHead>
+                      <TableHead className="text-right">Revenue</TableHead>
+                      <TableHead className="text-right">Estimated cost</TableHead>
+                      <TableHead className="text-right">Estimated margin</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
+                          No sales between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.kind === "item-profit-loss"
+                      ? data.rows.map((r) => (
+                          <TableRow key={r.productId}>
+                            <TableCell>{r.productName}</TableCell>
+                            <TableCell className="text-right">{formatInr(r.revenue)}</TableCell>
+                            <TableCell className="text-right">{formatInr(r.estimatedCost)}</TableCell>
+                            <TableCell className="text-right">{formatInr(r.estimatedMargin)}</TableCell>
+                          </TableRow>
+                        ))
+                      : data.rows.map((r) => (
+                          <TableRow key={r.category}>
+                            <TableCell>{r.category}</TableCell>
+                            <TableCell className="text-right">{formatInr(r.revenue)}</TableCell>
+                            <TableCell className="text-right">{formatInr(r.estimatedCost)}</TableCell>
+                            <TableCell className="text-right">{formatInr(r.estimatedMargin)}</TableCell>
+                          </TableRow>
+                        ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "discount" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{reportId === "discount-report" ? "Customer" : "Item"}</TableHead>
+                      <TableHead className="text-right">Discount</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={2} className="py-8 text-center text-sm text-muted-foreground">
+                          No discounted lines between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.key}>
+                        <TableCell>{r.label}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.discountAmount)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "category-count" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Code</TableHead>
+                      <TableHead>Category</TableHead>
+                      <TableHead className="text-right">Count</TableHead>
+                      <TableHead className="text-right">Total</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
+                          Nothing approved between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.accountId}>
+                        <TableCell>{r.code}</TableCell>
+                        <TableCell>{r.name}</TableCell>
+                        <TableCell className="text-right">{r.count}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.total)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "item-value" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Description</TableHead>
+                      <TableHead className="text-right">Quantity</TableHead>
+                      <TableHead className="text-right">Total value</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={3} className="py-8 text-center text-sm text-muted-foreground">
+                          Nothing approved between {from} and {to}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.description}>
+                        <TableCell>{r.description}</TableCell>
+                        <TableCell className="text-right">{fmtQty(r.quantity.toNumber())}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.totalValue)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "tds-tcs" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Code</TableHead>
+                      <TableHead>Account</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead className="text-right">Balance</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="py-8 text-center text-sm text-muted-foreground">
+                          No TDS/TCS accounts found.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.accountId}>
+                        <TableCell>{r.code}</TableCell>
+                        <TableCell>{r.name}</TableCell>
+                        <TableCell className="text-muted-foreground">{r.type}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.balance)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "loan-statement" && (
+            <Card>
+              <CardContent className="p-0">
+                {!data.result ? (
+                  <div className="py-12 text-center text-sm text-muted-foreground">Select a loan above.</div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead className="text-right">Amount</TableHead>
+                        <TableHead className="text-right">Ending balance</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      <TableRow>
+                        <TableCell colSpan={3} className="text-muted-foreground">
+                          Opening balance
+                        </TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.openingBalance)}</TableCell>
+                      </TableRow>
+                      {data.result.rows.map((r, i) => (
+                        <TableRow key={i}>
+                          <TableCell>{localDateISO(r.date)}</TableCell>
+                          <TableCell>{r.type}</TableCell>
+                          <TableCell className="text-right">{formatInr(r.amount)}</TableCell>
+                          <TableCell className="text-right">{formatInr(r.endingBalance)}</TableCell>
+                        </TableRow>
+                      ))}
+                      <TableRow className="font-medium">
+                        <TableCell colSpan={3}>Balance due</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.balanceDue)}</TableCell>
+                      </TableRow>
+                      <TableRow>
+                        <TableCell colSpan={2} className="text-muted-foreground">
+                          Total principal / interest paid (in range)
+                        </TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.totalPrincipalPaid)}</TableCell>
+                        <TableCell className="text-right">{formatInr(data.result.totalInterestPaid)}</TableCell>
+                      </TableRow>
+                    </TableBody>
+                  </Table>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {data?.kind === "loan-account-summary" && (
+            <Card>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Lender</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Opening principal</TableHead>
+                      <TableHead className="text-right">Principal paid</TableHead>
+                      <TableHead className="text-right">Interest paid</TableHead>
+                      <TableHead className="text-right">Balance</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.rows.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-8 text-center text-sm text-muted-foreground">
+                          No loans as of {asOf}.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                    {data.rows.map((r) => (
+                      <TableRow key={r.loanId}>
+                        <TableCell>{r.lenderName}</TableCell>
+                        <TableCell className="text-muted-foreground">{r.status}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.openingPrincipal)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.principalPaid)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.interestPaid)}</TableCell>
+                        <TableCell className="text-right">{formatInr(r.balance)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>

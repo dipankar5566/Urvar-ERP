@@ -1,15 +1,32 @@
 // Ported from D:\urvar-crm\src\lib\accounting\financial-reports.ts.
 // profitAndLoss() was ported first (Phase 4a/4e, for the Financial Periods
-// page and closeBooks()'s audit trail). Phase 4f part 1 adds the remaining
-// core financial statements: trial balance, general ledger / account
-// statement, balance sheet, day book (+ money-flow), cash flow summary,
-// journal entry report, and the account-group/cash-on-hand balance helpers
-// other reports in later 4f parts will reuse. Party/item/GST/custom-report
-// functions are later 4f parts, not ported here.
-import { and, asc, eq, gte, inArray, lte, ne } from "drizzle-orm";
+// page and closeBooks()'s audit trail). Phase 4f part 1 added the core
+// financial statements (trial balance, general ledger, balance sheet, day
+// book, cash flow, journal entry report). Phase 4f part 2 adds party/item/
+// business reports: ageing, bill-wise profit, party statement/P&L/summary,
+// item P&L/discount, expense/other-income category+item breakdowns, and
+// TDS/TCS. GST registers/returns and the custom-report builder are still
+// later 4f parts.
+import { and, asc, eq, gt, gte, inArray, isNotNull, lte, ne } from "drizzle-orm";
 import type { DbOrTx } from "@/db";
-import { crmJournalEntries, crmJournalLines, crmLedgerAccounts } from "@/db/crm-schema";
-import { add, money, sub, sum, type Money } from "./money";
+import {
+  crmCustomers,
+  crmExpenseItems,
+  crmExpenses,
+  crmJournalEntries,
+  crmJournalLines,
+  crmLedgerAccounts,
+  crmOtherIncome,
+  crmOtherIncomeItems,
+  crmProducts,
+  crmPurchaseInvoices,
+  crmSalesInvoiceItems,
+  crmSalesInvoices,
+  crmSuppliers,
+} from "@/db/crm-schema";
+import { outstandingOnInvoice } from "./receipts";
+import { outstandingOnPurchaseInvoice } from "./supplier-payments";
+import { add, money, mul, percentOf, round, sub, sum, type Money } from "./money";
 
 /** Every entry that isn't DRAFT — a reversed entry keeps its own row and its lines are real historical postings up to the day it was reversed, so date-range filters, not status, decide what a point-in-time report includes. */
 const NOT_DRAFT = ne(crmJournalEntries.status, "DRAFT");
@@ -491,4 +508,492 @@ export async function cashOnHandBalance(asOfDate: Date, db: DbOrTx): Promise<Acc
     .where(and(eq(crmJournalLines.accountId, account.id), NOT_DRAFT, lte(crmJournalEntries.entryDate, asOfIso)));
   const balance = sum(lines.map((l) => sub(l.debit, l.credit))); // Cash is debit-normal
   return { accountId: account.id, code: account.code, name: account.name, balance };
+}
+
+// ------------------------------------------------------------ Ageing
+
+export type AgeingBucketKey = "current" | "d1_30" | "d31_60" | "d61_90" | "d90_plus";
+export const AGEING_BUCKET_LABELS: Record<AgeingBucketKey, string> = {
+  current: "Current",
+  d1_30: "1-30 days",
+  d31_60: "31-60 days",
+  d61_90: "61-90 days",
+  d90_plus: "90+ days",
+};
+export const AGEING_BUCKET_KEYS: AgeingBucketKey[] = ["current", "d1_30", "d31_60", "d61_90", "d90_plus"];
+
+function ageingBucket(daysOverdue: number): AgeingBucketKey {
+  if (daysOverdue <= 0) return "current";
+  if (daysOverdue <= 30) return "d1_30";
+  if (daysOverdue <= 60) return "d31_60";
+  if (daysOverdue <= 90) return "d61_90";
+  return "d90_plus";
+}
+
+export type AgeingRow = { partyId: string; partyName: string; buckets: Record<AgeingBucketKey, Money>; total: Money };
+
+function emptyBuckets(): Record<AgeingBucketKey, Money> {
+  return { current: money(0), d1_30: money(0), d31_60: money(0), d61_90: money(0), d90_plus: money(0) };
+}
+
+/** Every customer with an open (non-fully-paid, non-cancelled) invoice, bucketed by days past `dueDate`. An invoice with no due date is treated as `current`. */
+export async function accountsReceivableAgeing(asOfDate: Date, db: DbOrTx): Promise<AgeingRow[]> {
+  const asOfIso = asOfDate.toISOString();
+  const invoices = await db
+    .select({ id: crmSalesInvoices.id, customerId: crmSalesInvoices.customerId, dueDate: crmSalesInvoices.dueDate, customerName: crmCustomers.name })
+    .from(crmSalesInvoices)
+    .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
+    .where(and(inArray(crmSalesInvoices.status, ["POSTED", "PARTIALLY_PAID"]), lte(crmSalesInvoices.invoiceDate, asOfIso)));
+
+  const byCustomer = new Map<string, AgeingRow>();
+  for (const inv of invoices) {
+    const outstanding = await outstandingOnInvoice(inv.id, db);
+    if (outstanding.isZero()) continue;
+    const daysOverdue = inv.dueDate ? Math.floor((asOfDate.getTime() - new Date(inv.dueDate).getTime()) / 86400000) : 0;
+    const bucket = ageingBucket(daysOverdue);
+    const row = byCustomer.get(inv.customerId) ?? { partyId: inv.customerId, partyName: inv.customerName, buckets: emptyBuckets(), total: money(0) };
+    row.buckets[bucket] = add(row.buckets[bucket], outstanding);
+    row.total = add(row.total, outstanding);
+    byCustomer.set(inv.customerId, row);
+  }
+  return [...byCustomer.values()].sort((a, b) => b.total.comparedTo(a.total));
+}
+
+/** Every supplier with an open purchase invoice, bucketed by days since `invoiceDate` — PurchaseInvoice has no due-date field. */
+export async function accountsPayableAgeing(asOfDate: Date, db: DbOrTx): Promise<AgeingRow[]> {
+  const asOfIso = asOfDate.toISOString();
+  const invoices = await db
+    .select({ id: crmPurchaseInvoices.id, supplierId: crmPurchaseInvoices.supplierId, invoiceDate: crmPurchaseInvoices.invoiceDate, supplierName: crmSuppliers.name })
+    .from(crmPurchaseInvoices)
+    .innerJoin(crmSuppliers, eq(crmSuppliers.id, crmPurchaseInvoices.supplierId))
+    .where(and(inArray(crmPurchaseInvoices.status, ["POSTED", "PARTIALLY_PAID"]), lte(crmPurchaseInvoices.invoiceDate, asOfIso)));
+
+  const bySupplier = new Map<string, AgeingRow>();
+  for (const inv of invoices) {
+    const outstanding = await outstandingOnPurchaseInvoice(inv.id, db);
+    if (outstanding.isZero()) continue;
+    const daysOverdue = Math.floor((asOfDate.getTime() - new Date(inv.invoiceDate).getTime()) / 86400000);
+    const bucket = ageingBucket(daysOverdue);
+    const row = bySupplier.get(inv.supplierId) ?? { partyId: inv.supplierId, partyName: inv.supplierName, buckets: emptyBuckets(), total: money(0) };
+    row.buckets[bucket] = add(row.buckets[bucket], outstanding);
+    row.total = add(row.total, outstanding);
+    bySupplier.set(inv.supplierId, row);
+  }
+  return [...bySupplier.values()].sort((a, b) => b.total.comparedTo(a.total));
+}
+
+export type InvoiceAgeingRow = { invoiceId: string; invoiceNumber: string; invoiceDate: string; customerName: string; dueDate: string | null; daysOverdue: number; bucket: AgeingBucketKey; outstanding: Money };
+
+/** One row per open sales invoice, unlike accountsReceivableAgeing's per-customer net — Vyapar's "Sales Aging" is bill-wise. */
+export async function salesAgeingByInvoice(asOfDate: Date, db: DbOrTx): Promise<InvoiceAgeingRow[]> {
+  const asOfIso = asOfDate.toISOString();
+  const invoices = await db
+    .select({ id: crmSalesInvoices.id, invoiceNumber: crmSalesInvoices.invoiceNumber, invoiceDate: crmSalesInvoices.invoiceDate, dueDate: crmSalesInvoices.dueDate, customerName: crmCustomers.name })
+    .from(crmSalesInvoices)
+    .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
+    .where(and(inArray(crmSalesInvoices.status, ["POSTED", "PARTIALLY_PAID"]), lte(crmSalesInvoices.invoiceDate, asOfIso)))
+    .orderBy(asc(crmSalesInvoices.invoiceDate));
+
+  const rows: InvoiceAgeingRow[] = [];
+  for (const inv of invoices) {
+    const outstanding = await outstandingOnInvoice(inv.id, db);
+    if (outstanding.isZero()) continue;
+    const daysOverdue = inv.dueDate ? Math.floor((asOfDate.getTime() - new Date(inv.dueDate).getTime()) / 86400000) : 0;
+    rows.push({ invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, invoiceDate: inv.invoiceDate, customerName: inv.customerName, dueDate: inv.dueDate, daysOverdue, bucket: ageingBucket(daysOverdue), outstanding });
+  }
+  return rows.sort((a, b) => b.daysOverdue - a.daysOverdue);
+}
+
+// ------------------------------------------------------------ Bill Wise Profit
+
+export type BillProfitRow = { invoiceId: string; invoiceNumber: string; invoiceDate: string; customerName: string; revenue: Money; estimatedCost: Money | null; estimatedMargin: Money | null; hasUnknownCostLine: boolean };
+
+/** Per-invoice revenue minus the informational estimated cost snapshot. Excludes opening invoices — a migrated balance has no margin to compute. */
+export async function billWiseProfit(fromDate: Date, toDate: Date, db: DbOrTx): Promise<BillProfitRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const invoices = await db
+    .select({ id: crmSalesInvoices.id, invoiceNumber: crmSalesInvoices.invoiceNumber, invoiceDate: crmSalesInvoices.invoiceDate, customerName: crmCustomers.name })
+    .from(crmSalesInvoices)
+    .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
+    .where(and(ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false), gte(crmSalesInvoices.invoiceDate, fromIso), lte(crmSalesInvoices.invoiceDate, toIso)))
+    .orderBy(asc(crmSalesInvoices.invoiceDate));
+  if (invoices.length === 0) return [];
+
+  const items = await db
+    .select({ invoiceId: crmSalesInvoiceItems.invoiceId, taxableValue: crmSalesInvoiceItems.taxableValue, estimatedCostAmount: crmSalesInvoiceItems.estimatedCostAmount })
+    .from(crmSalesInvoiceItems)
+    .where(inArray(crmSalesInvoiceItems.invoiceId, invoices.map((i) => i.id)));
+  const itemsByInvoice = new Map<string, typeof items>();
+  for (const item of items) itemsByInvoice.set(item.invoiceId, [...(itemsByInvoice.get(item.invoiceId) ?? []), item]);
+
+  return invoices.map((inv) => {
+    const lines = itemsByInvoice.get(inv.id) ?? [];
+    const revenue = sum(lines.map((l) => l.taxableValue));
+    const hasUnknownCostLine = lines.some((l) => l.estimatedCostAmount === null);
+    const estimatedCost = hasUnknownCostLine ? null : sum(lines.map((l) => money(l.estimatedCostAmount)));
+    return {
+      invoiceId: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      invoiceDate: inv.invoiceDate,
+      customerName: inv.customerName,
+      revenue,
+      estimatedCost,
+      estimatedMargin: estimatedCost === null ? null : sub(revenue, estimatedCost),
+      hasUnknownCostLine,
+    };
+  });
+}
+
+// ------------------------------------------------------------ Party Statement
+
+export type PartyStatementLine = { entryId: string; entryNumber: string; entryDate: string; narration: string; sourceType: string; debit: Money; credit: Money; runningBalance: Money };
+export type PartyStatementResult = { partyId: string; partyName: string; openingBalance: Money; lines: PartyStatementLine[]; closingBalance: Money };
+
+/** A true ledger sub-account statement for one customer or supplier, the same shape as generalLedger but scoped to a party instead of an account. */
+export async function partyStatement(partyId: string, kind: "CUSTOMER" | "SUPPLIER", fromDate: Date, toDate: Date, db: DbOrTx): Promise<PartyStatementResult> {
+  const sign = kind === "CUSTOMER" ? 1 : -1;
+  const partyName =
+    kind === "CUSTOMER"
+      ? (await db.select({ name: crmCustomers.name }).from(crmCustomers).where(eq(crmCustomers.id, partyId)))[0]?.name
+      : (await db.select({ name: crmSuppliers.name }).from(crmSuppliers).where(eq(crmSuppliers.id, partyId)))[0]?.name;
+  if (!partyName) throw new Error(`Party not found: ${partyId}`);
+
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const partyCond = and(eq(crmJournalLines.partyType, kind), eq(crmJournalLines.partyId, partyId));
+
+  const priorLines = await db
+    .select({ debit: crmJournalLines.debit, credit: crmJournalLines.credit })
+    .from(crmJournalLines)
+    .innerJoin(crmJournalEntries, eq(crmJournalEntries.id, crmJournalLines.entryId))
+    .where(and(partyCond, NOT_DRAFT, lte(crmJournalEntries.entryDate, fromIso)));
+  const openingBalance = sum(priorLines.map((l) => sub(l.debit, l.credit))).times(sign);
+
+  const rows = await db
+    .select({ entryId: crmJournalLines.entryId, entryNumber: crmJournalEntries.entryNumber, entryDate: crmJournalEntries.entryDate, narration: crmJournalEntries.narration, sourceType: crmJournalEntries.sourceType, debit: crmJournalLines.debit, credit: crmJournalLines.credit })
+    .from(crmJournalLines)
+    .innerJoin(crmJournalEntries, eq(crmJournalEntries.id, crmJournalLines.entryId))
+    .where(and(partyCond, NOT_DRAFT, gte(crmJournalEntries.entryDate, fromIso), lte(crmJournalEntries.entryDate, toIso)))
+    .orderBy(asc(crmJournalEntries.entryDate), asc(crmJournalEntries.entryNumber), asc(crmJournalLines.lineNumber));
+
+  let running = openingBalance;
+  const lines: PartyStatementLine[] = rows.map((line) => {
+    running = add(running, sub(line.debit, line.credit).times(sign));
+    return { entryId: line.entryId, entryNumber: line.entryNumber, entryDate: line.entryDate, narration: line.narration, sourceType: line.sourceType, debit: money(line.debit), credit: money(line.credit), runningBalance: running };
+  });
+
+  return { partyId, partyName, openingBalance, lines, closingBalance: running };
+}
+
+// ------------------------------------------------------------ Party-wise P&L / All Parties / Item by Party
+
+export type PartyProfitRow = { customerId: string; customerName: string; revenue: Money; estimatedCost: Money; estimatedMargin: Money };
+
+/** Revenue and estimated cost per customer. A null per-line cost counts as 0 — an aggregate is already an estimate. */
+export async function partyWiseProfitAndLoss(fromDate: Date, toDate: Date, db: DbOrTx): Promise<PartyProfitRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const items = await db
+    .select({ customerId: crmSalesInvoices.customerId, customerName: crmCustomers.name, taxableValue: crmSalesInvoiceItems.taxableValue, estimatedCostAmount: crmSalesInvoiceItems.estimatedCostAmount })
+    .from(crmSalesInvoiceItems)
+    .innerJoin(crmSalesInvoices, eq(crmSalesInvoices.id, crmSalesInvoiceItems.invoiceId))
+    .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
+    .where(and(ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false), gte(crmSalesInvoices.invoiceDate, fromIso), lte(crmSalesInvoices.invoiceDate, toIso)));
+
+  const byCustomer = new Map<string, { name: string; revenue: Money; cost: Money }>();
+  for (const item of items) {
+    const row = byCustomer.get(item.customerId) ?? { name: item.customerName, revenue: money(0), cost: money(0) };
+    row.revenue = add(row.revenue, item.taxableValue);
+    row.cost = add(row.cost, money(item.estimatedCostAmount ?? 0));
+    byCustomer.set(item.customerId, row);
+  }
+  return [...byCustomer.entries()].map(([customerId, r]) => ({ customerId, customerName: r.name, revenue: r.revenue, estimatedCost: r.cost, estimatedMargin: sub(r.revenue, r.cost) })).sort((a, b) => b.revenue.comparedTo(a.revenue));
+}
+
+export type PartySummaryRow = { partyId: string; partyName: string; partyType: "CUSTOMER" | "SUPPLIER"; totalInvoiced: Money; totalSettled: Money; outstanding: Money };
+
+/** One row per party (customer or supplier) with lifetime invoiced, settled and outstanding as of a date. */
+export async function allPartiesSummary(asOfDate: Date, db: DbOrTx): Promise<PartySummaryRow[]> {
+  const asOfIso = asOfDate.toISOString();
+  const [customerTotals, supplierTotals, arAgeing, apAgeing] = await Promise.all([
+    db
+      .select({ customerId: crmSalesInvoices.customerId, customerName: crmCustomers.name, total: crmSalesInvoices.totalAmount })
+      .from(crmSalesInvoices)
+      .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
+      .where(and(ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false), lte(crmSalesInvoices.invoiceDate, asOfIso))),
+    db
+      .select({ supplierId: crmPurchaseInvoices.supplierId, supplierName: crmSuppliers.name, total: crmPurchaseInvoices.totalAmount })
+      .from(crmPurchaseInvoices)
+      .innerJoin(crmSuppliers, eq(crmSuppliers.id, crmPurchaseInvoices.supplierId))
+      .where(and(ne(crmPurchaseInvoices.status, "CANCELLED"), eq(crmPurchaseInvoices.isOpeningItem, false), lte(crmPurchaseInvoices.invoiceDate, asOfIso))),
+    accountsReceivableAgeing(asOfDate, db),
+    accountsPayableAgeing(asOfDate, db),
+  ]);
+  const arByParty = new Map(arAgeing.map((r) => [r.partyId, r.total]));
+  const apByParty = new Map(apAgeing.map((r) => [r.partyId, r.total]));
+
+  const byCustomer = new Map<string, { name: string; total: Money }>();
+  for (const c of customerTotals) {
+    const row = byCustomer.get(c.customerId) ?? { name: c.customerName, total: money(0) };
+    row.total = add(row.total, c.total);
+    byCustomer.set(c.customerId, row);
+  }
+  const bySupplier = new Map<string, { name: string; total: Money }>();
+  for (const s of supplierTotals) {
+    const row = bySupplier.get(s.supplierId) ?? { name: s.supplierName, total: money(0) };
+    row.total = add(row.total, s.total);
+    bySupplier.set(s.supplierId, row);
+  }
+
+  const customerRows: PartySummaryRow[] = [...byCustomer.entries()].map(([partyId, r]) => {
+    const outstanding = arByParty.get(partyId) ?? money(0);
+    return { partyId, partyName: r.name, partyType: "CUSTOMER", totalInvoiced: r.total, totalSettled: sub(r.total, outstanding), outstanding };
+  });
+  const supplierRows: PartySummaryRow[] = [...bySupplier.entries()].map(([partyId, r]) => {
+    const outstanding = apByParty.get(partyId) ?? money(0);
+    return { partyId, partyName: r.name, partyType: "SUPPLIER", totalInvoiced: r.total, totalSettled: sub(r.total, outstanding), outstanding };
+  });
+
+  return [...customerRows, ...supplierRows].sort((a, b) => b.outstanding.comparedTo(a.outstanding));
+}
+
+export type PartyItemRow = { productId: string | null; productName: string; quantity: Money; value: Money };
+
+/** Products bought by one customer over a range. */
+export async function partyReportByItem(customerId: string, fromDate: Date, toDate: Date, db: DbOrTx): Promise<PartyItemRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const items = await db
+    .select({ productId: crmSalesInvoiceItems.productId, description: crmSalesInvoiceItems.description, quantity: crmSalesInvoiceItems.quantity, taxableValue: crmSalesInvoiceItems.taxableValue })
+    .from(crmSalesInvoiceItems)
+    .innerJoin(crmSalesInvoices, eq(crmSalesInvoices.id, crmSalesInvoiceItems.invoiceId))
+    .where(and(eq(crmSalesInvoices.customerId, customerId), ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false), gte(crmSalesInvoices.invoiceDate, fromIso), lte(crmSalesInvoices.invoiceDate, toIso)));
+
+  const byProduct = new Map<string, PartyItemRow>();
+  for (const item of items) {
+    const key = item.productId ?? item.description;
+    const row = byProduct.get(key) ?? { productId: item.productId, productName: item.description, quantity: money(0), value: money(0) };
+    row.quantity = add(row.quantity, item.quantity);
+    row.value = add(row.value, item.taxableValue);
+    byProduct.set(key, row);
+  }
+  return [...byProduct.values()].sort((a, b) => b.value.comparedTo(a.value));
+}
+
+// ------------------------------------------------------------ Item-wise / Category-wise P&L
+
+export type ItemProfitRow = { productId: string; productName: string; revenue: Money; estimatedCost: Money; estimatedMargin: Money };
+
+/** Revenue and estimated cost per product. A null per-line cost counts as 0 — same aggregate-estimate reasoning as partyWiseProfitAndLoss. */
+export async function itemWiseProfitAndLoss(fromDate: Date, toDate: Date, db: DbOrTx): Promise<ItemProfitRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const items = await db
+    .select({ productId: crmSalesInvoiceItems.productId, description: crmSalesInvoiceItems.description, taxableValue: crmSalesInvoiceItems.taxableValue, estimatedCostAmount: crmSalesInvoiceItems.estimatedCostAmount })
+    .from(crmSalesInvoiceItems)
+    .innerJoin(crmSalesInvoices, eq(crmSalesInvoices.id, crmSalesInvoiceItems.invoiceId))
+    .where(and(isNotNull(crmSalesInvoiceItems.productId), ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false), gte(crmSalesInvoices.invoiceDate, fromIso), lte(crmSalesInvoices.invoiceDate, toIso)));
+
+  const byProduct = new Map<string, { name: string; revenue: Money; cost: Money }>();
+  for (const item of items) {
+    const key = item.productId!;
+    const row = byProduct.get(key) ?? { name: item.description, revenue: money(0), cost: money(0) };
+    row.revenue = add(row.revenue, item.taxableValue);
+    row.cost = add(row.cost, money(item.estimatedCostAmount ?? 0));
+    byProduct.set(key, row);
+  }
+  return [...byProduct.entries()].map(([productId, r]) => ({ productId, productName: r.name, revenue: r.revenue, estimatedCost: r.cost, estimatedMargin: sub(r.revenue, r.cost) })).sort((a, b) => b.revenue.comparedTo(a.revenue));
+}
+
+export type ItemCategoryProfitRow = { category: string; revenue: Money; estimatedCost: Money; estimatedMargin: Money };
+
+/** Same as itemWiseProfitAndLoss, grouped by Product.category instead of product. */
+export async function itemCategoryWiseProfitAndLoss(fromDate: Date, toDate: Date, db: DbOrTx): Promise<ItemCategoryProfitRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const items = await db
+    .select({ category: crmProducts.category, taxableValue: crmSalesInvoiceItems.taxableValue, estimatedCostAmount: crmSalesInvoiceItems.estimatedCostAmount })
+    .from(crmSalesInvoiceItems)
+    .innerJoin(crmSalesInvoices, eq(crmSalesInvoices.id, crmSalesInvoiceItems.invoiceId))
+    .innerJoin(crmProducts, eq(crmProducts.id, crmSalesInvoiceItems.productId))
+    .where(and(ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false), gte(crmSalesInvoices.invoiceDate, fromIso), lte(crmSalesInvoices.invoiceDate, toIso)));
+
+  const byCategory = new Map<string, { revenue: Money; cost: Money }>();
+  for (const item of items) {
+    const row = byCategory.get(item.category) ?? { revenue: money(0), cost: money(0) };
+    row.revenue = add(row.revenue, item.taxableValue);
+    row.cost = add(row.cost, money(item.estimatedCostAmount ?? 0));
+    byCategory.set(item.category, row);
+  }
+  return [...byCategory.entries()].map(([category, r]) => ({ category, revenue: r.revenue, estimatedCost: r.cost, estimatedMargin: sub(r.revenue, r.cost) })).sort((a, b) => b.revenue.comparedTo(a.revenue));
+}
+
+// ------------------------------------------------------------ Discount reports
+
+function lineDiscountAmount(item: { quantity: string; unitPrice: string; discountPercent: string }): Money {
+  return round(percentOf(mul(money(item.quantity), money(item.unitPrice)), money(item.discountPercent)));
+}
+
+export type DiscountRow = { key: string; label: string; discountAmount: Money };
+
+/** Discount given per product, recomputed from quantity x unitPrice x discountPercent — never stored as a standalone amount. */
+export async function itemWiseDiscount(fromDate: Date, toDate: Date, db: DbOrTx): Promise<DiscountRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const items = await db
+    .select({ productId: crmSalesInvoiceItems.productId, description: crmSalesInvoiceItems.description, quantity: crmSalesInvoiceItems.quantity, unitPrice: crmSalesInvoiceItems.unitPrice, discountPercent: crmSalesInvoiceItems.discountPercent })
+    .from(crmSalesInvoiceItems)
+    .innerJoin(crmSalesInvoices, eq(crmSalesInvoices.id, crmSalesInvoiceItems.invoiceId))
+    .where(and(gt(crmSalesInvoiceItems.discountPercent, "0"), ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false), gte(crmSalesInvoices.invoiceDate, fromIso), lte(crmSalesInvoices.invoiceDate, toIso)));
+
+  const byProduct = new Map<string, DiscountRow>();
+  for (const item of items) {
+    const key = item.productId ?? item.description;
+    const row = byProduct.get(key) ?? { key, label: item.description, discountAmount: money(0) };
+    row.discountAmount = add(row.discountAmount, lineDiscountAmount(item));
+    byProduct.set(key, row);
+  }
+  return [...byProduct.values()].sort((a, b) => b.discountAmount.comparedTo(a.discountAmount));
+}
+
+/** Same discount data as itemWiseDiscount, grouped by customer instead of product. */
+export async function discountReport(fromDate: Date, toDate: Date, db: DbOrTx): Promise<DiscountRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const items = await db
+    .select({ customerId: crmSalesInvoices.customerId, customerName: crmCustomers.name, quantity: crmSalesInvoiceItems.quantity, unitPrice: crmSalesInvoiceItems.unitPrice, discountPercent: crmSalesInvoiceItems.discountPercent })
+    .from(crmSalesInvoiceItems)
+    .innerJoin(crmSalesInvoices, eq(crmSalesInvoices.id, crmSalesInvoiceItems.invoiceId))
+    .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
+    .where(and(gt(crmSalesInvoiceItems.discountPercent, "0"), ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false), gte(crmSalesInvoices.invoiceDate, fromIso), lte(crmSalesInvoices.invoiceDate, toIso)));
+
+  const byCustomer = new Map<string, DiscountRow>();
+  for (const item of items) {
+    const row = byCustomer.get(item.customerId) ?? { key: item.customerId, label: item.customerName, discountAmount: money(0) };
+    row.discountAmount = add(row.discountAmount, lineDiscountAmount(item));
+    byCustomer.set(item.customerId, row);
+  }
+  return [...byCustomer.values()].sort((a, b) => b.discountAmount.comparedTo(a.discountAmount));
+}
+
+// ------------------------------------------------------------ Expense / Other Income reports
+
+export type ExpenseCategoryRow = { accountId: string; code: string; name: string; total: Money; count: number };
+
+/** Approved expenses grouped by category account. */
+export async function expenseCategoryReport(fromDate: Date, toDate: Date, db: DbOrTx): Promise<ExpenseCategoryRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const rows = await db
+    .select({ accountId: crmExpenses.categoryAccountId, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, amount: crmExpenses.amount })
+    .from(crmExpenses)
+    .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmExpenses.categoryAccountId))
+    .where(and(eq(crmExpenses.status, "APPROVED"), gte(crmExpenses.expenseDate, fromIso), lte(crmExpenses.expenseDate, toIso)));
+
+  const byAccount = new Map<string, ExpenseCategoryRow>();
+  for (const r of rows) {
+    const row = byAccount.get(r.accountId) ?? { accountId: r.accountId, code: r.code, name: r.name, total: money(0), count: 0 };
+    row.total = add(row.total, r.amount);
+    row.count += 1;
+    byAccount.set(r.accountId, row);
+  }
+  return [...byAccount.values()].sort((a, b) => b.total.comparedTo(a.total));
+}
+
+export type ExpenseItemRow = { description: string; quantity: Money; totalValue: Money };
+
+/** Approved expenses' itemised lines, grouped by description. */
+export async function expenseItemReport(fromDate: Date, toDate: Date, db: DbOrTx): Promise<ExpenseItemRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const items = await db
+    .select({ description: crmExpenseItems.description, quantity: crmExpenseItems.quantity, lineTotal: crmExpenseItems.lineTotal })
+    .from(crmExpenseItems)
+    .innerJoin(crmExpenses, eq(crmExpenses.id, crmExpenseItems.expenseId))
+    .where(and(eq(crmExpenses.status, "APPROVED"), gte(crmExpenses.expenseDate, fromIso), lte(crmExpenses.expenseDate, toIso)));
+
+  const byDescription = new Map<string, ExpenseItemRow>();
+  for (const item of items) {
+    const key = item.description.trim().toLowerCase();
+    const row = byDescription.get(key) ?? { description: item.description, quantity: money(0), totalValue: money(0) };
+    row.quantity = add(row.quantity, item.quantity);
+    row.totalValue = add(row.totalValue, item.lineTotal);
+    byDescription.set(key, row);
+  }
+  return [...byDescription.values()].sort((a, b) => b.totalValue.comparedTo(a.totalValue));
+}
+
+export type OtherIncomeCategoryRow = { accountId: string; code: string; name: string; total: Money; count: number };
+
+/** Approved other-income entries grouped by category account — the mirror of expenseCategoryReport(). */
+export async function otherIncomeCategoryReport(fromDate: Date, toDate: Date, db: DbOrTx): Promise<OtherIncomeCategoryRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const rows = await db
+    .select({ accountId: crmOtherIncome.categoryAccountId, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, amount: crmOtherIncome.amount })
+    .from(crmOtherIncome)
+    .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmOtherIncome.categoryAccountId))
+    .where(and(eq(crmOtherIncome.status, "APPROVED"), gte(crmOtherIncome.incomeDate, fromIso), lte(crmOtherIncome.incomeDate, toIso)));
+
+  const byAccount = new Map<string, OtherIncomeCategoryRow>();
+  for (const r of rows) {
+    const row = byAccount.get(r.accountId) ?? { accountId: r.accountId, code: r.code, name: r.name, total: money(0), count: 0 };
+    row.total = add(row.total, r.amount);
+    row.count += 1;
+    byAccount.set(r.accountId, row);
+  }
+  return [...byAccount.values()].sort((a, b) => b.total.comparedTo(a.total));
+}
+
+export type OtherIncomeItemRow = { description: string; quantity: Money; totalValue: Money };
+
+/** Approved other-income entries' itemised lines, grouped by description — the mirror of expenseItemReport(). */
+export async function otherIncomeItemReport(fromDate: Date, toDate: Date, db: DbOrTx): Promise<OtherIncomeItemRow[]> {
+  const fromIso = fromDate.toISOString();
+  const toIso = toDate.toISOString();
+  const items = await db
+    .select({ description: crmOtherIncomeItems.description, quantity: crmOtherIncomeItems.quantity, lineTotal: crmOtherIncomeItems.lineTotal })
+    .from(crmOtherIncomeItems)
+    .innerJoin(crmOtherIncome, eq(crmOtherIncome.id, crmOtherIncomeItems.otherIncomeId))
+    .where(and(eq(crmOtherIncome.status, "APPROVED"), gte(crmOtherIncome.incomeDate, fromIso), lte(crmOtherIncome.incomeDate, toIso)));
+
+  const byDescription = new Map<string, OtherIncomeItemRow>();
+  for (const item of items) {
+    const key = item.description.trim().toLowerCase();
+    const row = byDescription.get(key) ?? { description: item.description, quantity: money(0), totalValue: money(0) };
+    row.quantity = add(row.quantity, item.quantity);
+    row.totalValue = add(row.totalValue, item.lineTotal);
+    byDescription.set(key, row);
+  }
+  return [...byDescription.values()].sort((a, b) => b.totalValue.comparedTo(a.totalValue));
+}
+
+// ------------------------------------------------------------ TDS/TCS report
+
+export type TdsTcsRow = { accountId: string; code: string; name: string; type: "ASSET" | "LIABILITY"; balance: Money };
+
+/** Balances of TDS/TCS Payable and Receivable as of a date — for review, not for filing (Form 27EQ isn't built). */
+export async function tdsTcsReport(asOfDate: Date, db: DbOrTx): Promise<TdsTcsRow[]> {
+  const codes = ["1145", "1146", "2140", "2141"]; // TDS Receivable, TCS Receivable, TDS Payable, TCS Payable
+  const accounts = await db.select({ id: crmLedgerAccounts.id, code: crmLedgerAccounts.code, name: crmLedgerAccounts.name, type: crmLedgerAccounts.type }).from(crmLedgerAccounts).where(inArray(crmLedgerAccounts.code, codes));
+  if (accounts.length === 0) return [];
+
+  const asOfIso = asOfDate.toISOString();
+  const accountIds = accounts.map((a) => a.id);
+  const lines = await db
+    .select({ accountId: crmJournalLines.accountId, debit: crmJournalLines.debit, credit: crmJournalLines.credit })
+    .from(crmJournalLines)
+    .innerJoin(crmJournalEntries, eq(crmJournalEntries.id, crmJournalLines.entryId))
+    .where(and(inArray(crmJournalLines.accountId, accountIds), NOT_DRAFT, lte(crmJournalEntries.entryDate, asOfIso)));
+
+  const byAccount = new Map<string, Money>();
+  for (const l of lines) byAccount.set(l.accountId, add(byAccount.get(l.accountId) ?? money(0), sub(l.debit, l.credit)));
+
+  return accounts
+    .map((a) => {
+      const net = byAccount.get(a.id) ?? money(0); // ASSET (Receivable) is debit-normal; LIABILITY (Payable) is credit-normal
+      return { accountId: a.id, code: a.code, name: a.name, type: a.type as "ASSET" | "LIABILITY", balance: a.type === "ASSET" ? net : net.negated() };
+    })
+    .sort((a, b) => a.code.localeCompare(b.code));
 }

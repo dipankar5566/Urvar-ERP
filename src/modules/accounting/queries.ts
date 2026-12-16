@@ -42,10 +42,36 @@ import { batchDispatches, batches, lots, purchaseOrders, vendors } from "@/db/sc
 import { validateAccountMappings } from "@/lib/accounting/account-map";
 import { requireCompany } from "@/lib/accounting/company";
 import { financialYearOf } from "@/lib/accounting/fiscal";
-import { balanceSheet, cashFlowSummary, dayBookMoneyFlow, generalLedger, journalEntryReport, profitAndLoss, trialBalance } from "@/lib/accounting/financial-reports";
+export { AGEING_BUCKET_KEYS, AGEING_BUCKET_LABELS } from "@/lib/accounting/financial-reports";
+import {
+  accountsPayableAgeing,
+  accountsReceivableAgeing,
+  allPartiesSummary,
+  balanceSheet,
+  billWiseProfit,
+  cashFlowSummary,
+  dayBookMoneyFlow,
+  discountReport,
+  expenseCategoryReport,
+  expenseItemReport,
+  generalLedger,
+  itemCategoryWiseProfitAndLoss,
+  itemWiseDiscount,
+  itemWiseProfitAndLoss,
+  journalEntryReport,
+  otherIncomeCategoryReport,
+  otherIncomeItemReport,
+  partyReportByItem,
+  partyStatement,
+  partyWiseProfitAndLoss,
+  profitAndLoss,
+  salesAgeingByInvoice,
+  tdsTcsReport,
+  trialBalance,
+} from "@/lib/accounting/financial-reports";
 import { outstandingOnInvoice } from "@/lib/accounting/receipts";
 import { outstandingOnPurchaseInvoice } from "@/lib/accounting/supplier-payments";
-import { outstandingPrincipal } from "@/lib/accounting/loans";
+import { loanAccountSummary, loanStatement, outstandingPrincipal } from "@/lib/accounting/loans";
 import { accumulatedDepreciation } from "@/lib/accounting/fixed-assets";
 import { money, toAmountString } from "@/lib/accounting/money";
 
@@ -917,7 +943,7 @@ export async function getStockValuationDetail(valuationId: string) {
 
 export type StockValuationDetail = NonNullable<Awaited<ReturnType<typeof getStockValuationDetail>>>;
 
-// ---------------------------------------------------------------- Reports (Phase 4f part 1 — core financial statements)
+// ---------------------------------------------------------------- Reports (Phase 4f — core statements, party/item/business reports)
 
 export const CORE_REPORTS = [
   { id: "trial-balance", title: "Trial Balance", needs: "asOf" },
@@ -930,10 +956,49 @@ export const CORE_REPORTS = [
 ] as const;
 export type CoreReportId = (typeof CORE_REPORTS)[number]["id"];
 
-export type ReportParams = { from?: Date; to?: Date; asOf?: Date; accountId?: string };
+/** Phase 4f part 2 — party, item and business reports. */
+export const PARTY_ITEM_REPORTS = [
+  { id: "ar-ageing", title: "AR Ageing", needs: "asOf" },
+  { id: "ap-ageing", title: "AP Ageing", needs: "asOf" },
+  { id: "sales-aging", title: "Sales Aging (by invoice)", needs: "asOf" },
+  { id: "all-parties", title: "All Parties", needs: "asOf" },
+  { id: "party-statement", title: "Party Statement", needs: "partyRange" },
+  { id: "party-profit-loss", title: "Party wise Profit and Loss", needs: "range" },
+  { id: "party-item-report", title: "Party Report By Item", needs: "customerRange" },
+  { id: "bill-wise-profit", title: "Bill Wise Profit", needs: "range" },
+  { id: "item-profit-loss", title: "Item Wise Profit and Loss", needs: "range" },
+  { id: "item-category-profit-loss", title: "Item Category Wise Profit and Loss", needs: "range" },
+  { id: "item-wise-discount", title: "Item Wise Discount", needs: "range" },
+  { id: "discount-report", title: "Discount Report", needs: "range" },
+  { id: "expense-category-report", title: "Expense Category Report", needs: "range" },
+  { id: "expense-item-report", title: "Expense Item Report", needs: "range" },
+  { id: "other-income-category-report", title: "Other Income Category Report", needs: "range" },
+  { id: "other-income-item-report", title: "Other Income Item Report", needs: "range" },
+  { id: "tds-tcs-report", title: "TDS/TCS Report", needs: "asOf" },
+  { id: "loan-statement", title: "Loan Statement", needs: "loanRange" },
+  { id: "loan-account-summary", title: "Loan Account Summary", needs: "asOf" },
+] as const;
+export type PartyItemReportId = (typeof PARTY_ITEM_REPORTS)[number]["id"];
+
+export type AnyReportId = CoreReportId | PartyItemReportId;
+
+export type ReportParams = {
+  from?: Date;
+  to?: Date;
+  asOf?: Date;
+  accountId?: string;
+  partyId?: string;
+  partyType?: "CUSTOMER" | "SUPPLIER";
+  loanId?: string;
+};
+
+/** Customer/supplier id+name options for the Party Statement / Party Report By Item pickers. */
+export async function getSupplierPartyOptions() {
+  return db.select({ id: crmSuppliers.id, name: crmSuppliers.name }).from(crmSuppliers).orderBy(crmSuppliers.name);
+}
 
 /** One dispatcher per report id, matching CRM's report-registry.ts pattern — each entry is a thin adapter over an existing financial-reports.ts function. */
-export async function getReportData(reportId: CoreReportId, params: ReportParams) {
+export async function getReportData(reportId: AnyReportId, params: ReportParams) {
   switch (reportId) {
     case "trial-balance":
       return { kind: "trial-balance" as const, rows: await trialBalance(params.asOf!, db) };
@@ -949,5 +1014,47 @@ export async function getReportData(reportId: CoreReportId, params: ReportParams
       return { kind: "cash-flow" as const, result: await cashFlowSummary(params.from!, params.to!, db) };
     case "journal-entry":
       return { kind: "journal-entry" as const, rows: await journalEntryReport(params.from!, params.to!, db) };
+    case "ar-ageing":
+      return { kind: "ageing" as const, rows: await accountsReceivableAgeing(params.asOf!, db) };
+    case "ap-ageing":
+      return { kind: "ageing" as const, rows: await accountsPayableAgeing(params.asOf!, db) };
+    case "sales-aging":
+      return { kind: "sales-aging" as const, rows: await salesAgeingByInvoice(params.asOf!, db) };
+    case "all-parties":
+      return { kind: "all-parties" as const, rows: await allPartiesSummary(params.asOf!, db) };
+    case "party-statement":
+      return params.partyId && params.partyType
+        ? { kind: "party-statement" as const, result: await partyStatement(params.partyId, params.partyType, params.from!, params.to!, db) }
+        : { kind: "party-statement" as const, result: null };
+    case "party-profit-loss":
+      return { kind: "party-profit-loss" as const, rows: await partyWiseProfitAndLoss(params.from!, params.to!, db) };
+    case "party-item-report":
+      return params.partyId
+        ? { kind: "party-item-report" as const, rows: await partyReportByItem(params.partyId, params.from!, params.to!, db) }
+        : { kind: "party-item-report" as const, rows: null };
+    case "bill-wise-profit":
+      return { kind: "bill-wise-profit" as const, rows: await billWiseProfit(params.from!, params.to!, db) };
+    case "item-profit-loss":
+      return { kind: "item-profit-loss" as const, rows: await itemWiseProfitAndLoss(params.from!, params.to!, db) };
+    case "item-category-profit-loss":
+      return { kind: "item-category-profit-loss" as const, rows: await itemCategoryWiseProfitAndLoss(params.from!, params.to!, db) };
+    case "item-wise-discount":
+      return { kind: "discount" as const, rows: await itemWiseDiscount(params.from!, params.to!, db) };
+    case "discount-report":
+      return { kind: "discount" as const, rows: await discountReport(params.from!, params.to!, db) };
+    case "expense-category-report":
+      return { kind: "category-count" as const, rows: await expenseCategoryReport(params.from!, params.to!, db) };
+    case "expense-item-report":
+      return { kind: "item-value" as const, rows: await expenseItemReport(params.from!, params.to!, db) };
+    case "other-income-category-report":
+      return { kind: "category-count" as const, rows: await otherIncomeCategoryReport(params.from!, params.to!, db) };
+    case "other-income-item-report":
+      return { kind: "item-value" as const, rows: await otherIncomeItemReport(params.from!, params.to!, db) };
+    case "tds-tcs-report":
+      return { kind: "tds-tcs" as const, rows: await tdsTcsReport(params.asOf!, db) };
+    case "loan-statement":
+      return params.loanId ? { kind: "loan-statement" as const, result: await loanStatement(params.loanId, params.from!, params.to!, db) } : { kind: "loan-statement" as const, result: null };
+    case "loan-account-summary":
+      return { kind: "loan-account-summary" as const, rows: await loanAccountSummary(params.asOf!, db) };
   }
 }
