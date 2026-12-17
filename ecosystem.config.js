@@ -41,19 +41,19 @@ module.exports = {
     {
       // AI Voice Agent media server (Phase 5, unification roadmap — ported
       // from D:\urvar-crm\voice-agent\server.ts). Standalone WS process, not
-      // part of the Next.js app — holds the wss:// endpoints Plivo's
-      // <Stream> and the browser's live-assist panel connect to.
+      // part of the Next.js app — holds the wss:// endpoint Plivo's
+      // <Stream> and the browser's live-assist panel connect to
+      // (voice.urvarindia.com, tunnel CloudflaredCRM, ingress -> :3010 —
+      // unchanged by the Phase 6 cutover, only the process behind it changed).
       //
-      // DO NOT `pm2 start` this entry yet. CRM's own "urvar-voice-agent" PM2
-      // app is still the live one answering real calls on port 3010 — that
-      // cutover (stop CRM's, start this one on the same port, repoint
-      // Plivo's answer URL) is Phase 6 scope and needs its own explicit
-      // go-ahead, same as every other live-cutover step in this roadmap.
-      // This entry exists now only so the config is ready when that happens,
-      // same "prepare now, apply at cutover" pattern as every held migration
-      // file. Uses a different port (3011) so starting it by mistake before
-      // the cutover can never collide with the still-live CRM process.
-      name: "urvar-voice-agent-erp",
+      // Phase 6 live cutover (2026-12-17): CRM's own "urvar-voice-agent" PM2
+      // app (D:\urvar-crm\voice-agent) was stopped and this entry took over
+      // port 3010, reading VOICE_AGENT_PORT from .env (="3010") rather than
+      // a hardcoded override — the override this entry used to carry (3011)
+      // was deliberately a different port so starting it by mistake before
+      // the cutover could never collide with the still-live CRM process;
+      // that guard is no longer needed now that this is the live process.
+      name: "urvar-voice-agent",
       cwd: "D:/Urvar-ERP",
       script: "node_modules/tsx/dist/cli.mjs",
       args: "voice-agent/server.ts",
@@ -66,7 +66,6 @@ module.exports = {
       restart_delay: 4000,
       env: {
         NODE_ENV: "production",
-        VOICE_AGENT_PORT: "3011",
         // The PM2 Windows service runs under a different account than the
         // interactive ADMIN user — tsx's IPC-server bootstrap needs a TEMP
         // dir that account can actually write to (confirmed as a real

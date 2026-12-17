@@ -1,9 +1,11 @@
 // Ported from D:\urvar-crm\src\lib\accounting\numbering.ts, adapted to
 // Drizzle's raw sql`` execute (same pattern as the existing lib/numbering.ts
-// advance() helper). Shares the same crm."DocumentSeries" table ERP's own
-// numbering.ts already uses for LOT/PO/LEAD/etc. — the documentType strings
-// here (JOURNAL, SALES_INVOICE, ...) never collide with ERP's own, so both
-// live in the same table without conflict.
+// advance() helper). Shares the same public.crm_document_series table (moved
+// out of the crm schema by migration 0011 — Phase 6 of the unification
+// roadmap, NOT yet applied to the live database) that ERP's own numbering.ts
+// already uses for LOT/PO/LEAD/etc. — the document_type strings here
+// (JOURNAL, SALES_INVOICE, ...) never collide with ERP's own, so both live
+// in the same table without conflict.
 //
 // Gapless, per-financial-year document numbering. GST Rule 46(b) requires a
 // consecutive serial number unique within a financial year; `UPDATE ...
@@ -56,10 +58,10 @@ type AdvancedRow = { allocated: number; prefix: string; padding: number };
 
 async function advance(tx: DbOrTx, companyId: string, documentType: string, financialYear: number): Promise<AdvancedRow | null> {
   const result = await tx.execute(sql`
-    UPDATE crm."DocumentSeries"
-       SET "nextNumber" = "nextNumber" + 1, "updatedAt" = NOW()
-     WHERE "companyId" = ${companyId} AND "documentType" = ${documentType} AND "financialYear" = ${financialYear}
-    RETURNING ("nextNumber" - 1)::int AS allocated, prefix, padding
+    UPDATE public.crm_document_series
+       SET next_number = next_number + 1, updated_at = NOW()
+     WHERE company_id = ${companyId} AND document_type = ${documentType} AND financial_year = ${financialYear}
+    RETURNING (next_number - 1)::int AS allocated, prefix, padding
   `);
   return (result.rows[0] as AdvancedRow | undefined) ?? null;
 }
@@ -76,10 +78,10 @@ export async function allocateDocumentNumber(tx: DbOrTx, { companyId, documentTy
     // First document of this type this financial year. Create the series,
     // tolerating a concurrent creator, then advance for real.
     await tx.execute(sql`
-      INSERT INTO crm."DocumentSeries"
-        (id, "companyId", "documentType", "financialYear", prefix, padding, "nextNumber", "createdAt", "updatedAt")
+      INSERT INTO public.crm_document_series
+        (id, company_id, document_type, financial_year, prefix, padding, next_number, created_at, updated_at)
       VALUES (${randomUUID()}, ${companyId}, ${documentType}, ${financialYear}, ${DEFAULT_PREFIX[documentType]}, 4, 1, NOW(), NOW())
-      ON CONFLICT ("companyId", "documentType", "financialYear") DO NOTHING
+      ON CONFLICT (company_id, document_type, financial_year) DO NOTHING
     `);
     row = await advance(tx, companyId, documentType, financialYear);
   }
@@ -99,12 +101,12 @@ export async function allocateDocumentNumber(tx: DbOrTx, { companyId, documentTy
  */
 export async function peekNextNumber(tx: DbOrTx, { companyId, documentType, financialYear, fyStartMonth = 4 }: AllocateArgs): Promise<string> {
   const result = await tx.execute(sql`
-    SELECT prefix, padding, "nextNumber" FROM crm."DocumentSeries"
-    WHERE "companyId" = ${companyId} AND "documentType" = ${documentType} AND "financialYear" = ${financialYear}
+    SELECT prefix, padding, next_number FROM public.crm_document_series
+    WHERE company_id = ${companyId} AND document_type = ${documentType} AND financial_year = ${financialYear}
   `);
-  const series = result.rows[0] as { prefix: string; padding: number; nextNumber: number } | undefined;
+  const series = result.rows[0] as { prefix: string; padding: number; next_number: number } | undefined;
   const prefix = series?.prefix ?? DEFAULT_PREFIX[documentType];
   const padding = series?.padding ?? 4;
-  const next = series?.nextNumber ?? 1;
+  const next = series?.next_number ?? 1;
   return `${prefix}/${financialYearLabel(financialYear, fyStartMonth)}/${String(next).padStart(padding, "0")}`;
 }

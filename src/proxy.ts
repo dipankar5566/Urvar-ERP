@@ -23,8 +23,10 @@ export function proxy(request: NextRequest) {
   if (pathname === "/") {
     // hr.urvarindia.com used to be the standalone urvar-hr app (Phase 1 cutover); the tunnel
     // now points it at this app, so its root goes to /hr instead of the normal /dashboard.
+    // crm.urvarindia.com used to be the standalone urvar-crm app (Phase 6 cutover), now
+    // retired the same way — its root goes to /sales, CRM's closest equivalent home page.
     const host = request.headers.get("host") ?? "";
-    const target = host.startsWith("hr.") ? "/hr" : "/dashboard";
+    const target = host.startsWith("hr.") ? "/hr" : host.startsWith("crm.") ? "/sales" : "/dashboard";
     return NextResponse.redirect(new URL(target, request.url));
   }
 
