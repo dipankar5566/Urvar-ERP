@@ -2,9 +2,9 @@ import { asc } from "drizzle-orm";
 import { db } from "@/db";
 import { items } from "@/db/schema";
 import { KpiCard } from "@/components/kpi-card";
-import { fmtQty } from "@/lib/format";
+import { fmtMoney, fmtQty } from "@/lib/format";
 import { can, type Role } from "@/lib/permissions";
-import { getExpiring, getLowStock, EXPIRY_WINDOW_DAYS } from "@/modules/dashboard/inventory";
+import { getExpiring, getInventoryValue, getLowStock, EXPIRY_WINDOW_DAYS } from "@/modules/dashboard/inventory";
 import { canSee } from "@/modules/dashboard/sections";
 import { getRateHistory, getVendors } from "@/modules/procurement/queries";
 import { StockAlertsCard } from "../stock-alerts-card";
@@ -27,10 +27,11 @@ async function loadQuickPo() {
 
 export async function InventorySection({ role }: { role: Role }) {
   if (!canSee(role, "inventory")) return null;
-  const [lowStock, expiring, quickPo] = await Promise.all([
+  const [lowStock, expiring, quickPo, inventoryValue] = await Promise.all([
     getLowStock(),
     getExpiring(),
     can(role, "purchasing") ? loadQuickPo() : Promise.resolve(null),
+    can(role, "accounts") ? getInventoryValue() : Promise.resolve(null),
   ]);
 
   return (
@@ -58,6 +59,18 @@ export async function InventorySection({ role }: { role: Role }) {
           hint="batches"
           href="/inventory?tab=expiry"
         />
+        {inventoryValue && (
+          <KpiCard
+            label="Inventory value"
+            value={fmtMoney(inventoryValue.value)}
+            hint={
+              inventoryValue.excludedLots > 0
+                ? `raw/packing materials; ${fmtQty(inventoryValue.excludedLots)} lots excluded, rate unknown`
+                : "raw/packing materials; finished goods not valued"
+            }
+            href="/inventory?tab=stock"
+          />
+        )}
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <StockAlertsCard lowStock={lowStock} expiring={expiring} quickPo={quickPo} />

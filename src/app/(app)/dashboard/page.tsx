@@ -4,7 +4,9 @@ import { requireUser } from "@/lib/session";
 import { parsePeriod } from "@/modules/dashboard/period";
 import { visibleSections } from "@/modules/dashboard/sections";
 import { FinanceSection } from "./sections/finance-section";
+import { HrSection } from "./sections/hr-section";
 import { InventorySection } from "./sections/inventory-section";
+import { ProcurementSection } from "./sections/procurement-section";
 import { ProductionSection } from "./sections/production-section";
 import { QualitySection } from "./sections/quality-section";
 import { SalesSection } from "./sections/sales-section";
@@ -63,6 +65,18 @@ export default async function DashboardPage({
             return (
               <Suspense key={`${section}-${key}`} fallback={<SectionSkeleton cards={3} />}>
                 <InventorySection role={user.role} />
+              </Suspense>
+            );
+          case "procurement":
+            return (
+              <Suspense key={`${section}-${key}`} fallback={<SectionSkeleton cards={4} />}>
+                <ProcurementSection period={period} role={user.role} />
+              </Suspense>
+            );
+          case "hr":
+            return (
+              <Suspense key={`${section}-${key}`} fallback={<SectionSkeleton cards={4} />}>
+                <HrSection period={period} role={user.role} />
               </Suspense>
             );
           default:

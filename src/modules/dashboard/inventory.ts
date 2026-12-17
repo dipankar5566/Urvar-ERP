@@ -29,3 +29,23 @@ export async function getExpiring() {
   return getExpiringBatches(EXPIRY_WINDOW_DAYS);
 }
 export type Expiring = Awaited<ReturnType<typeof getExpiring>>;
+
+// Σ stock balance × lots.rate — raw/packing materials only. `stock_balances`
+// rows for finished goods are keyed on batchId, not lotId, so this join
+// never touches them (the card says so explicitly). A lot with no recorded
+// rate is unknown cost, never zero (AGENTS.md) — excluded from the sum and
+// counted separately so the UI can say "N lots excluded, rate unknown"
+// instead of silently understating the real value.
+export async function getInventoryValue() {
+  const result = await db.execute(sql`
+    SELECT
+      coalesce(sum(sb.qty * l.rate), 0) as "value",
+      count(DISTINCT l.id) FILTER (WHERE l.rate IS NULL) as "excludedLots"
+    FROM stock_balances sb
+    JOIN lots l ON l.id = sb.lot_id
+    WHERE sb.lot_id IS NOT NULL AND sb.qty > 0
+  `);
+  const r = (result.rows as Record<string, unknown>[])[0];
+  return { value: Number(r.value), excludedLots: Number(r.excludedLots) };
+}
+export type InventoryValue = Awaited<ReturnType<typeof getInventoryValue>>;
