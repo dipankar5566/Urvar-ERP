@@ -24,7 +24,23 @@ function env(name: string): string {
   return value;
 }
 
-export const plivoClient = new plivo.Client(env("PLIVO_AUTH_ID"), env("PLIVO_AUTH_TOKEN"));
+// Lazy, not a top-level const: this module is imported transitively from
+// instrumentation.ts (ai-backlog-cron.ts -> ai-call-dialer.ts), which always
+// runs on server start regardless of whether Plivo is configured. A
+// top-level `new plivo.Client(env(...))` would throw at import time and
+// crash the entire app whenever PLIVO_* isn't set, even though every real
+// caller only needs the client inside a function body that's already gated
+// (AI_OUTBOUND_BACKLOG_ENABLED, a real inbound call, etc.).
+let _plivoClient: plivo.Client | undefined;
+function getPlivoClient(): plivo.Client {
+  if (!_plivoClient) _plivoClient = new plivo.Client(env("PLIVO_AUTH_ID"), env("PLIVO_AUTH_TOKEN"));
+  return _plivoClient;
+}
+export const plivoClient = new Proxy({} as plivo.Client, {
+  get(_target, prop, receiver) {
+    return Reflect.get(getPlivoClient(), prop, receiver);
+  },
+});
 
 /**
  * Returns this ERP user's persistent Plivo SIP Endpoint credentials for the
