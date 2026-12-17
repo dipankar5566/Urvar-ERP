@@ -99,7 +99,7 @@ function appUrl(path: string): string {
 
 async function notifySystem(params: {
   userId: string;
-  type: (typeof crmNotificationType)[number];
+  type: (typeof crmNotificationType.enumValues)[number];
   title: string;
   body: string;
   relatedLeadId?: string | null;

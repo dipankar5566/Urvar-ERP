@@ -38,7 +38,7 @@ import { add, money, sub, sum, type Money } from "./money";
 const NOT_CANCELLED_NOT_OPENING = and(ne(crmSalesInvoices.status, "CANCELLED"), eq(crmSalesInvoices.isOpeningItem, false));
 const PURCHASE_POSTED = inArray(crmPurchaseInvoices.status, ["POSTED", "PARTIALLY_PAID", "PAID"]);
 
-const METHOD_LABELS: Record<(typeof crmPaymentMethod)[number], string> = {
+const METHOD_LABELS: Record<(typeof crmPaymentMethod.enumValues)[number], string> = {
   CASH: "Cash",
   BANK_TRANSFER: "Bank Transfer",
   UPI: "UPI",
