@@ -8,56 +8,63 @@ This version has breaking changes — APIs, conventions, and file structure may 
 
 Custom manufacturing ERP for Urvar Natural Pvt. Ltd. (organic fertilizer / vermicompost).
 Original scope was Production, Quality Control, Inventory, Procurement, with CRM, Sales,
-Finance, and HR permanently out. **That scope decision is reversed.** Urvar ERP, the separate
-CRM (`D:\urvar-crm`) and the separate HR/attendance app (`D:\urvar-hr`) are being merged into
-this one codebase and this one database, in small verified releases. Full context, the
-decisions made, and every phase's detail are in
-`C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.md` — read it before starting any
-unification-roadmap work. Until a given phase lands, the rules below still describe what this
-app actually does today.
+Finance, and HR permanently out. **That scope decision was reversed and the merge is now
+complete (2026-12-17).** Urvar ERP, the former separate CRM app and the former separate HR/
+attendance app are one codebase and one database. Full context, the decisions made, and every
+phase's detail (including the rehearsal history worth knowing before touching the schema
+further) are in `C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.md`.
 
-### Standing rules once the merge is under way
+### What the unification merge actually landed (read this before touching auth, numbering, or the former-CRM tables)
 
-- **CRM's tables move into this database under a `crm` Postgres schema** (roadmap Phase 2)
-  before CRM's screens are rebuilt here module by module. Code reading/writing them uses
-  Drizzle `pgSchema("crm")`, the quoted PascalCase table names and camelCase columns Prisma
-  already created — not this file's snake_case convention below — until the final rename
-  (roadmap Phase 6). Prisma generates `cuid()` ids and `@updatedAt` timestamps in the app, not
-  the database, so ERP inserts into `crm` tables must supply `crypto.randomUUID()` and set
-  `updatedAt` explicitly.
-- **CRM's `DocumentSeries` counter** (`src/lib/accounting/numbering.ts` in `D:\urvar-crm`:
-  row-locked `UPDATE … RETURNING`, gapless per financial year) **replaces this file's
-  `nextDocNumber()`/`DOC_NUMBER_TARGETS` the first time ERP issues a CRM-originated document**
-  (roadmap Phase 3a) — `nextDocNumber()` is `COUNT(*)+1` with no lock, so two concurrent saves
-  can collide and a deleted row makes the next number collide too. Move `nextDocNumber()` itself
-  onto the fixed engine at the same time; keep every existing format unchanged (`PO-YYMM-###`,
-  `PUR-`, `LD-YYYY-`, `INV/2026-27/0001`, …).
-- **A scheduler (`node-cron`) is allowed, but only for jobs that send something** — email/
-  WhatsApp reminders, the AI dialer (ported from CRM's `instrumentation.ts`). The existing
+- **Every former-CRM table now lives in this database's own `public` schema**, snake_case,
+  prefixed `crm_` (`crm_leads`, `crm_orders`, `crm_sales_invoices`, …) — the Phase 6 rename
+  migration (`src/db/migrations/0011_phase6_crm_schema_rename.sql`) moved them out of a
+  transitional `crm` Postgres schema and converted every Prisma enum column to plain `text`.
+  `src/db/crm-schema.ts` is the Drizzle schema for all of them — despite the filename, it is
+  **not** a separate Postgres schema anymore, just a separate source file for historical/
+  organizational reasons (every exported identifier, e.g. `crmLeads`, kept its pre-rename name
+  on purpose so none of its 50+ consumers needed to change). Inserts into these tables still
+  need `crypto.randomUUID()` ids and an explicit `updatedAt` — Prisma used to generate both in
+  the app, not the database, and that habit is now baked into the column defaults (none).
+- **The numbering engine is `DocumentSeries`** (`crm_document_series`, via
+  `src/lib/accounting/numbering.ts`'s row-locked `UPDATE … RETURNING`, gapless per financial
+  year) — `nextDocNumber()`'s old `COUNT(*)+1` is gone. Every prefix (`LOT`, `PO`, `CAPA`,
+  `TRF`, `PUR`, `LD`, `CUST`, `QT`, `ORD`, `INV`, …) allocates through it now; ERP's own
+  prefixes reuse `DocumentSeries.financialYear` as a generic YYMM period bucket rather than a
+  real FY, since they never had one — same table, same uniqueness constraint, different
+  semantics for that one column.
+- **A scheduler (`node-cron`, via `instrumentation.ts`) is allowed, but only for jobs that send
+  something** — email/WhatsApp reminders (`src/lib/reminder-cron.ts`), the AI backlog dialer
+  (`src/lib/ai-backlog-cron.ts`, behind `AI_OUTBOUND_BACKLOG_ENABLED`). The
   "derived on read, never a cron job" rule below still governs anything shown on screen
   (due/overdue/stale) — a scheduler never becomes the source of a status a page displays.
 - **API routes stay reserved for outside callers and file downloads** — Plivo webhooks
-  (signature-checked), the public quotation-accept token link, and downloads (recordings,
-  documents, PDFs, XLSX/CSV exports). CRM's import "parse" routes become Server Actions on the
-  way in; this is the one addition to "mutations are Server Actions, not API routes" below.
-- **CRM's 33-file vitest accounting suite is ported with the code it tests** (roadmap Phase 4) —
-  the one exception to "no test suite" in Test Expectations below, scoped to accounting only.
-- **Roadmap Phase 1 (HR into ERP) is done and live (2026-12-17).** `src/modules/hr/` and
-  `/hr` are the real HR module now — `employees`, `attendance`, `leaves`, `holidays`,
-  `salary_payments`, `hr_settings` in this database's own `public` schema, normal snake_case,
-  no `crm` schema involved (HR never lived in CRM). The standalone `D:\urvar-hr` app
-  (`urvar-attendance` PM2 process) is retired: its PM2 entry is deleted, the `hr.urvarindia.com`
-  Cloudflare tunnel (the standalone `Cloudflared` Windows service — the one *without* an app
-  suffix, distinct from `CloudflaredERP`/`CloudflaredCRM`/etc.) is stopped and its startup type
-  set to `Disabled`, and `urvar_hr`'s role (`urvar_hr_app`) has had write privileges revoked
-  (kept read-only as a rollback, not dropped — see `scripts/migrate-hr-data.mjs`'s header for
-  the cutover timeline). `employees.id` (`EMP00N`) is assigned by this database's own
-  `employee_id_seq` column default — **never** carry an id over from another source (the old
-  app's ids are not guaranteed to line up with ids this app already issued; `migrate-hr-data.mjs`
-  builds an explicit old-id → new-id map for exactly this reason). Aadhaar/PAN/bank fields are
-  AES-256-GCM-encrypted at rest via `src/lib/crypto.ts`, using the same `ENCRYPTION_KEY` CRM
-  uses. `src/proxy.ts` redirects `hr.urvarindia.com`'s `/` to `/hr` instead of the normal
-  `/dashboard`, by checking the request's `Host` header.
+  (signature-checked, `src/app/api/voice/plivo/*`), the public quotation-accept token link
+  (`src/app/api/quotations/accept/[token]`), and downloads (recordings, documents, PDFs,
+  XLSX/CSV exports). Everything else — including the former CRM's import "parse" routes — is a
+  Server Action; this is the one addition to "mutations are Server Actions, not API routes"
+  below.
+- **The AI Voice Agent** (`voice-agent/server.ts`) is a standalone WebSocket process, PM2 app
+  `urvar-voice-agent`, port 3010 — not part of the Next.js app, can't run inside it. It holds
+  the endpoint `voice.urvarindia.com` (tunnel `CloudflaredCRM`) and the Plivo `<Stream>`/
+  browser live-assist panel connect to. `VOICE_AGENT_PORT`/`VOICE_AGENT_PUBLIC_URL` in `.env`
+  are the source of truth for its port and public URL — `ecosystem.config.js` does not
+  override the port, so don't add one back.
+- **HR** (`src/modules/hr/`, `/hr`, admin-only) — `employees`, `attendance`, `leaves`,
+  `holidays`, `salary_payments`, `hr_settings`, all in this database's own `public` schema,
+  normal (non-`crm_`-prefixed) snake_case; HR never lived in the CRM tables. `employees.id`
+  (`EMP00N`) comes from this database's own `employee_id_seq` column default. Aadhaar/PAN/bank
+  fields are AES-256-GCM-encrypted at rest via `src/lib/crypto.ts`.
+- **Both former standalone apps' domains now serve this app.** `hr.urvarindia.com` and
+  `crm.urvarindia.com` are Cloudflare tunnels pointing at this app's own port 3001 (see
+  Deployment reality below); `src/proxy.ts` plus the shared `src/lib/host-landing.ts` helper
+  send a bare `/` (and a successful login, and revisiting `/login` while already signed in) to
+  `/hr` or `/sales` respectively instead of the normal `/dashboard`, by checking the request's
+  `Host` header — all three of those redirect sites must agree, or one path "looks fixed" while
+  another still drops the user on `/dashboard`.
+- **`tests/` (the ported CRM accounting vitest suite, ~295 tests) is a real, standing
+  exception to "no test suite" below** — scoped to accounting only, and the only test suite in
+  this repo. See Test expectations.
 
 ## Architecture rules
 
@@ -212,7 +219,9 @@ app actually does today.
   migration SQL files directly instead: split on `--> statement-breakpoint` and execute against
   the `DATABASE_URL` database, then restart the dev server. Keep writing migration files as the
   upgrade record regardless. Also: don't mix ALTERs with DML that reads the new columns in one
-  file — split DDL (see 0010) and backfill (0011) so each file prepares cleanly on its own.
+  file — split a schema-change migration from its data-backfill migration into separate files
+  (e.g. `0012_phase6_audit_log_crm_import.sql`'s ALTERs vs. `scripts/phase6-copy-auditlog.mjs`'s
+  data copy) so each file prepares cleanly on its own.
   `psql`/`pg_dump` ARE on this machine (`C:\Program Files\PostgreSQL\18\bin`, on PATH) — use
   `pg_dump -Fc` for whole-database backups (see `scripts/backup-all-db.ps1`). A small Node script
   with the `pg` client (with `dotenv` for `DATABASE_URL`) is still the right tool for applying a
@@ -230,10 +239,11 @@ app actually does today.
 - **Database**: `snake_case` table and column names; Drizzle schema fields are `camelCase` and
   map automatically (e.g. `text("po_no")` → `poNo`). Table names are plural snake_case
   (`warehouse_zones`, `purchase_order_lines`).
-- **Document numbering**: `PREFIX-YYMM-###` via `nextDocNumber()` and the `DOC_NUMBER_TARGETS`
-  registry in `src/lib/numbering.ts`. Current prefixes: `LOT`, `PO` (**production orders** —
-  `order_no`, do not reuse for anything else), `CAPA`, `TRF` (transfers), `PUR` (vendor
-  purchase orders — deliberately not `PO`, which was already taken). Adding a new document
+- **Document numbering**: `PREFIX-YYMM-###` via `nextDocNumber()` in `src/lib/numbering.ts`,
+  allocated through `crm_document_series` (see the unification section above) — the `ErpPrefix`
+  union type in that same file is the registry now. Current prefixes: `LOT`, `PO` (**production
+  orders** — `order_no`, do not reuse for anything else), `CAPA`, `TRF` (transfers), `PUR`
+  (vendor purchase orders — deliberately not `PO`, which was already taken). Adding a new document
   type means adding one entry to that registry, not inventing a parallel numbering scheme.
   Batch numbers are the one exception: `UV-{productCode}-{YYMMDD}-##` via `nextBatchNumber()`.
 - **Module folders**: `src/modules/<domain>/` holds `actions.ts` (`"use server"` mutations),
@@ -262,20 +272,21 @@ app actually does today.
   The process is normally started by hand as Administrator, so a non-elevated session cannot
   kill or restart it — that step needs the user.
 - **`DATABASE_URL` is the production database.** The local Postgres `urvar_erp_dev` (despite the
-  name) is what the live site serves. There is no separate dev database: any wipe, seed or
-  migration run from this repo hits real business data immediately. (`urvar_crm` does **not**
-  read it live — a `postgres_fdw` link was drafted in `phase2-crm-fdw.sql`/`phase2-erp-views.sql`
-  but never installed, confirmed by checking the live database directly for the `crm_reader` role
-  and an `erp` schema — neither exists. Both files also pointed at a database name that doesn't
-  exist, `urvar_erp`, and held a hardcoded password; they were deleted rather than fixed, because
-  the unification roadmap above moves CRM's data into this database instead of linking two.)
+  name) is what the live site serves, and — since the Phase 6 cutover — the *only* database any
+  part of this system reads or writes; there is no separate `crm` schema or CRM database to keep
+  in sync anymore. There is no separate dev database either: any wipe, seed or migration run from
+  this repo hits real business data immediately.
   Snapshot before destructive work: **`pg_dump`/`psql`/`pg_restore` are on this machine**
-  (`C:\Program Files\PostgreSQL\18\bin`, also on PATH — confirmed by running them; an earlier
-  version of this file wrongly said they weren't). `scripts/backup-all-db.ps1` (repo root)
+  (`C:\Program Files\PostgreSQL\18\bin`, also on PATH). `scripts/backup-all-db.ps1` (repo root)
   dumps `urvar_erp_dev`, `urvar_crm` and `urvar_hr` nightly via a Windows Scheduled Task
   (`UrvarAllDbBackup`, registered by `scripts/register-backup-task.ps1`) to `D:\Backups\<dbname>\`,
   14-day retention — use its latest dump for a one-off snapshot too, or run `pg_dump -Fc` by hand.
-  `backups/` (git-ignored) holds older ad-hoc JSON dumps from before this existed.
+  `urvar_crm`/`urvar_crm_dev`/`urvar_crm_restore_test` and `urvar_hr` are now retired, frozen
+  databases (the former CRM app's data was copied into `urvar_erp_dev` well before the Phase 6
+  cutover, and HR's data was migrated in Phase 1) — kept read-only as a 60-day rollback window
+  per database, not live-connected to anything; dropping them is a deliberate later decision, not
+  part of routine maintenance. `backups/` (git-ignored) holds older ad-hoc JSON dumps from before
+  the scheduled task existed.
 - **Never run `next build` into the live `.next`.** A build that fails at prerender has already
   overwritten `static/chunks` with new hashed filenames, so the running server keeps serving
   HTML referencing files that no longer exist — every chunk 404/500s, pages render as blank
@@ -302,17 +313,23 @@ app actually does today.
   After a code change: `npx next build` then `npx pm2 restart urvar-erp`. Reboots are handled
   by the `pm2.exe` Windows service (Automatic, starts at boot, no logon needed), which runs
   `pm2 resurrect` from `C:\ProgramData\pm2\home\dump.pm2` — the same PM2 instance also runs
-  `urvar-crm`, `urvar-voice-agent`, `urvar-website` and `urvar-ai-web`. `urvar-attendance` (the
-  old standalone HR app) is gone — deleted from PM2 entirely as part of the Phase 1 HR cutover
-  above, not just stopped.
+  `urvar-voice-agent` (this repo's `voice-agent/server.ts`, port 3010 — since the Phase 6
+  cutover; see the unification section above), `urvar-website` and `urvar-ai-web`.
+  `urvar-attendance` (the old standalone HR app) and `urvar-crm` (the old standalone CRM web
+  app) are both gone — deleted from PM2 entirely as part of their respective cutovers, not just
+  stopped. `D:\urvar-crm\ecosystem.config.js` still exists but is deliberately an empty app
+  list now, specifically so an accidental `pm2 start` there can never again bind port 3010 and
+  collide with the live voice agent.
 - **Never `pm2 save` while any app is stopped — it freezes "stopped" into the reboot snapshot.**
   Resurrect restores every app in the exact state it was saved in, so a save taken mid-deploy
   (app stopped) means that app silently stays down after every reboot. This happened on
-  2026-10-23: `urvar-erp`, `urvar-crm` and `urvar-voice-agent` were saved as stopped and didn't
-  auto-start for weeks. Bring everything back `online` first, check `pm2 ls`, then save — and
-  always with `PM2_HOME=C:\ProgramData\pm2\home` (the service's home, also set as a Machine env
-  var), never a per-user `~/.pm2`. A normal deploy only needs `pm2 restart`, which needs no
-  save; `pm2 save` is only for process-list changes (new/removed app).
+  2026-10-23: `urvar-erp`, the old `urvar-crm` and the old `urvar-voice-agent` were saved as
+  stopped and didn't auto-start for weeks. Bring everything back `online` first (or confirm a
+  stopped app is deliberately stopped — e.g. `urvar-ai-web` is sometimes intentionally off),
+  check `pm2 ls`, then save — and always with `PM2_HOME=C:\ProgramData\pm2\home` (the service's
+  home, also set as a Machine env var), never a per-user `~/.pm2`. A normal deploy only needs
+  `pm2 restart`, which needs no save; `pm2 save` is only for process-list changes (new/removed
+  app).
 - **A 200 is not proof the site works.** Both outages in this repo's history served 200 for the
   HTML while the app was dead client-side. Verify by logging in and loading pages with
   Playwright, failing on any 4xx/5xx sub-resource — `verify-live.mjs` and `diag-buttons.mjs`
@@ -321,8 +338,13 @@ app actually does today.
 
 ## Test expectations
 
-- **There is no unit/integration test suite in this repo, and none should be added unprompted.**
-  Correctness is established by driving the real running app, not by `npm test`.
+- **There is no unit/integration test suite for operations (production/QC/inventory/
+  procurement/HR), and none should be added there unprompted.** Correctness for all of that is
+  established by driving the real running app, not by `npm test`. The one standing exception
+  is `tests/` — the ported CRM accounting vitest suite (~295 tests across 26 files, `npm test`),
+  scoped to accounting only; it must stay green, and new accounting code gets new tests in that
+  suite following its existing patterns (`tests/helpers/db.ts`'s fixtures, `withRollback()`).
+  Don't add tests outside `tests/` for anything else.
 - **Verification means**: start the dev server, drive the actual flow through the browser
   (Playwright + system Chrome, `chromium.launch({ channel: "chrome", headless: true })`), and
   cross-check the outcome directly against Postgres via a `pg` client script — ledger rows,
@@ -356,12 +378,13 @@ app actually does today.
 ```
 src/
   app/
-    login/                      # unauthenticated login route
+    login/                      # unauthenticated login route; also handles crm./hr. host-based
+                                 # landing redirect for an already-authenticated visitor
     (app)/                      # authenticated routes, wrapped in AppShell (src/components/app-shell.tsx)
       layout.tsx                # session check + sidebar shell
-      dashboard/                # per-product production summary + 30-day trend chart (never
-                                 # cumulative — see architecture rules), active orders, Stock
-                                 # Alerts (low stock + expiry), Bed Maintenance alerts, Quick-PO
+      dashboard/                # role-gated sections (sections.ts), date-range filter
+                                 # (period.ts, DateRangeFilter), drill-down links into every
+                                 # module below carrying the selected range — see sections/
       production/               # production orders, [id] = per-order stage workflow (edit draft,
                                  # materials issued / issue more / return unused, cancel);
                                  # stage-controls.tsx = ReadingDialog + CompleteStageButton
@@ -377,10 +400,25 @@ src/
       inventory/                # stock overview, ledger (item/type/date filters in the URL,
                                  # Show more), goods receipt, Receive PO (whole PO at once),
                                  # Receipts tab (void), transfer, expiry, aging, stock trends
-      procurement/              # vendors' purchase orders, approve/cancel/close workflow
+      procurement/              # vendors' purchase orders, approve/cancel/close workflow,
+                                 # status filter (incl. a synthetic "overdue") via the URL
       masters/                  # products, items, formulas, workflows, warehouses+zones, vendors, users
       hr/                       # employees, attendance, leaves, holidays, payroll, contracts/
-                                 # payslips (print CSS), admin-only (Phase 1, see standing rules)
+                                 # payslips (print CSS), admin-only
+      sales/                    # leads + pipeline board (@dnd-kit), admin-only ("sales" capability)
+      customers/                # customer master, map pin (Leaflet/OSM)
+      quotations/               # quotation capture, PDF, email, public accept-token flow
+      orders/                   # orders created by quotation acceptance (ERP never had this
+                                 # concept before the merge)
+      field-visits/             # GPS check-in/out field visits
+      calls/                    # manually logged + Plivo-connected call history
+      accounting/                # chart of accounts, journal, periods, tax rates, sales/purchase
+                                  # invoices, receipts, credit notes, supplier payments, expenses,
+                                  # other income, bank accounts/cheques/reconciliation, loans,
+                                  # fixed assets, stock valuation, reports/ (39 report pages, the
+                                  # custom-report builder, XLSX/PDF export) — admin-only ("accounts")
+      reports/                  # sales reports (leads/orders/quotations), separate from accounting
+                                 # reports above
   components/
     ui/                          # shadcn/ui primitives (Base UI variant)
     app-shell.tsx                # sidebar nav (NAV array — add new top-level routes here; an entry
@@ -388,36 +426,75 @@ src/
     permissions.tsx              # useCan(capability) / useRole() — hides buttons, never enforces
     form-dialog.tsx              # FormDialog + NativeSelect (simple Server-Action-backed dialogs)
     charts.tsx                   # shared recharts wrappers (one entity per chart — see rules)
+    calling/                     # active-call-bar.tsx, call-provider.tsx — Plivo browser SDK UI
   modules/                      # domain logic, no JSX — one folder per business domain
     auth/  masters/  production/  quality/  inventory/  procurement/  batches/  dashboard/  layout/
     tasks/                       # getMyTasks — read-only, derived on read like getBedLayout
     hr/                          # employees/attendance/leaves/holidays/salary_payments/hr_settings
+    sales/  customers/  quotations/  reports/  accounting/  # former-CRM domains, same actions.ts/
+                                  # queries.ts/types.ts/badges.ts convention as every other module
+    dashboard/sections.ts, period.ts, plus one query file per section (hr.ts, finance.ts,
+                                  # procurement.ts, sales.ts, production.ts, inventory.ts)
   lib/
     session.ts                   # requireUser / requireCapability / requireAdmin / getSessionUser
-    permissions.ts               # ROLES, ROLE_LABELS, role → capability map, can()
+    permissions.ts               # ROLES, ROLE_LABELS, role → capability map, can() — capabilities
+                                  # include sales/accounts/hr alongside the original operations ones
+    host-landing.ts               # hostLandingPage() — hr./crm. host -> landing path, shared by
+                                  # proxy.ts and the login flow (see unification section above)
     ledger.ts                    # postTransaction, atomic, writeAudit — core inventory engine
     fifo.ts                      # pickFifoLots — shared FIFO lot selection
-    numbering.ts                 # nextDocNumber, nextBatchNumber, DOC_NUMBER_TARGETS
+    numbering.ts                 # nextDocNumber/nextBatchNumber (ERP's own LOT/PO/CAPA/TRF/PUR
+                                  # prefixes) plus nextLeadNumber/nextQuotationNumber/
+                                  # nextOrderNumber/nextCustomerNumber (former-CRM prefixes) — all
+                                  # allocate through crm_document_series
+    accounting/                  # money.ts, posting.ts, numbering.ts (DocumentSeries), fiscal.ts,
+                                  # financial-reports.ts (all 39 reports), invoicing/receipts/
+                                  # receivables/payables/supplier-payments, cash-bank, cheques,
+                                  # bank-reconciliation, loans, fixed-assets, depreciation,
+                                  # stock-valuation, custom-report.ts, gstr-reports.ts — almost all
+                                  # "ported from D:\urvar-crm" per their own header comments
+    plivo.ts  phone.ts  call-recordings.ts  reminder-cron.ts  ai-backlog-cron.ts  ai-call-dialer.ts
+    email.ts  geolocation.ts  sarvam-vision.ts  lead-document-extract.ts  crypto.ts
     dates.ts                     # parseStoredDate, fmtDateTime, localDateISO
     format.ts                    # fmtQty / fmtMoney / fmtPct — ALL displayed numbers use these
     password.ts  utils.ts
   db/
-    schema.ts                    # all Drizzle table definitions, single file
+    schema.ts                    # ERP-native Drizzle table definitions (production/QC/inventory/
+                                  # procurement/HR), single file, snake_case
+    crm-schema.ts                 # Drizzle schema for the former-CRM tables (now `public.crm_*`,
+                                  # not a separate Postgres schema — see unification section above)
     index.ts                     # db + pg Pool; Db / Tx / DbOrTx types
-    migrations/                  # hand-written SQL (drizzle-kit generate --custom + edit).
-                                 # 0001_lot_void and 0002_batch_dispatches were applied to the
-                                 # live DB by hand on 2026-11-21 (idempotent: IF NOT EXISTS)
+    migrations/                  # hand-written SQL (drizzle-kit generate --custom + edit), applied
+                                  # by hand per the drizzle-kit-migrate note below. 0003 ported HR;
+                                  # 0004 added CRM user-identity columns; 0006-0009 ported vendor/
+                                  # expense/loan/custom-report accounting pieces; 0010 added voice-
+                                  # agent call fields; 0011 is the Phase 6 crm.* -> public rename
+                                  # (1677 lines, rehearsed twice — read its header before touching
+                                  # it again); 0012 added the audit_log columns scripts/
+                                  # phase6-copy-auditlog.mjs needs to import crm_audit_log
     seed.ts  seed-beds.ts
   proxy.ts                        # Next 16's middleware.ts equivalent — session cookie handling,
-                                  # and (since the HR cutover) hr.urvarindia.com's Host-based
-                                  # redirect to /hr instead of the normal /dashboard
+                                  # and hr./crm. Host-based landing redirect (via host-landing.ts)
+voice-agent/                      # standalone AI voice agent (PM2 app urvar-voice-agent, port
+                                  # 3010) — lib/, pipeline/, scripts/, tools/, server.ts; ported
+                                  # from D:\urvar-crm\voice-agent, now the live one (Phase 6)
 .claude/skills/verify/SKILL.md    # verification recipe + accumulated gotchas — read before testing
-scripts/migrate-hr-data.mjs       # one-off: copied D:\urvar-hr's data into this repo's HR tables
-                                  # (Phase 1 cutover, 2026-12-17) — ids remapped via employee_id_seq,
-                                  # not reused, since source ids can collide with ids this app
-                                  # already issued; re-runnable (name-based lookup, not ON CONFLICT)
+scripts/
+  migrate-hr-data.mjs             # one-off: copied D:\urvar-hr's data into this repo's HR tables
+                                   # (Phase 1 cutover) — ids remapped via employee_id_seq, not
+                                   # reused, since source ids can collide with ids this app already
+                                   # issued; re-runnable (name-based lookup, not ON CONFLICT)
+  phase6-copy-auditlog.mjs        # copies crm_audit_log rows into audit_log, then drops the
+                                   # source table itself once every row is verified copied — the
+                                   # last step before migration 0011's closing DROP SCHEMA succeeds
+  phase2-cutover.mjs               # dump/restore/rename helper from the Phase 2 database move;
+                                   # refuses anything but its own disposable target db unless
+                                   # called with --live
+  phase3a-migrate-users.mjs, phase3a-link-products.mjs  # one-off identity/product-linking scripts,
+                                   # already run; re-runnable (idempotent) if ever needed again
 *.mjs (repo root)                 # verification scripts — releaseN-verify.mjs / cancel-reversal-verify.mjs
                                   # (scratch clone) and the older phaseN-verify.mjs / e2e-walkthrough.mjs
+tests/                            # the ported CRM accounting vitest suite — see Test expectations
 backups/                          # git-ignored JSON snapshots taken before live DB repairs/migrations
 data/urvar.db                     # dead SQLite file from the pre-Postgres era — nothing reads it
 ```
