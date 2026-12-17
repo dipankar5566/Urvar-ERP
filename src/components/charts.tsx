@@ -25,13 +25,17 @@ export function DateAreaChart({
   color = "var(--chart-1)",
   height = 220,
   step = false,
+  format = "qty",
 }: {
   data: DatePoint[];
   unit?: string;
   color?: string;
   height?: number;
   step?: boolean;
+  /** "currency" formats axis ticks and the tooltip value with fmtMoney instead of fmtQty — use for a money-valued series (e.g. order value trend). */
+  format?: "qty" | "currency";
 }) {
+  const fmt = format === "currency" ? fmtMoney : fmtQty;
   return (
     <ResponsiveContainer width="100%" height={height}>
       <AreaChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
@@ -49,7 +53,7 @@ export function DateAreaChart({
           tickLine={false}
           axisLine={false}
           width={48}
-          tickFormatter={(v: number) => fmtQty(v)}
+          tickFormatter={(v: number) => fmt(v)}
         />
         <Tooltip
           cursor={{ stroke: "var(--border)" }}
@@ -58,7 +62,7 @@ export function DateAreaChart({
               <div className="rounded-md border bg-popover px-3 py-1.5 text-xs text-popover-foreground shadow-md">
                 <div className="text-muted-foreground">{label}</div>
                 <div className="font-medium">
-                  {fmtQty(payload[0].value as number)} {unit ?? ""}
+                  {fmt(payload[0].value as number)} {format === "currency" ? "" : (unit ?? "")}
                 </div>
               </div>
             ) : null

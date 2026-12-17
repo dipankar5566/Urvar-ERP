@@ -3,9 +3,11 @@ import { DateRangeFilter } from "@/components/date-range-filter";
 import { requireUser } from "@/lib/session";
 import { parsePeriod } from "@/modules/dashboard/period";
 import { visibleSections } from "@/modules/dashboard/sections";
+import { FinanceSection } from "./sections/finance-section";
 import { InventorySection } from "./sections/inventory-section";
 import { ProductionSection } from "./sections/production-section";
 import { QualitySection } from "./sections/quality-section";
+import { SalesSection } from "./sections/sales-section";
 import { SectionSkeleton } from "./sections/section-skeleton";
 
 export default async function DashboardPage({
@@ -33,6 +35,18 @@ export default async function DashboardPage({
 
       {visibleSections(user.role).map((section) => {
         switch (section) {
+          case "sales":
+            return (
+              <Suspense key={`${section}-${key}`} fallback={<SectionSkeleton cards={4} />}>
+                <SalesSection period={period} role={user.role} />
+              </Suspense>
+            );
+          case "finance":
+            return (
+              <Suspense key={`${section}-${key}`} fallback={<SectionSkeleton cards={4} />}>
+                <FinanceSection period={period} role={user.role} />
+              </Suspense>
+            );
           case "production":
             return (
               <Suspense key={`${section}-${key}`} fallback={<SectionSkeleton cards={3} />}>
