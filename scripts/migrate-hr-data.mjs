@@ -68,25 +68,34 @@ try {
   console.log("Attributing migrated rows to admin user id", adminId);
 
   // ---------- Employees ----------
+  // Ids are NOT reused from the source: ERP issues its own EMP00N ids from
+  // employee_id_seq (the schema's column default), and a source id can
+  // collide with an unrelated employee ERP already created by hand (e.g.
+  // source EMP001 "Poltu Dolui" vs ERP's existing EMP001 "Dipankar Chanda").
+  // idMap translates every source id to whatever id ERP actually assigned,
+  // for use when migrating attendance/leaves/salary_payments below.
   const employees = (await source.query(`select * from employees order by id`)).rows;
-  let maxSeq = 0;
+  const idMap = {};
   for (const e of employees) {
-    const n = parseInt(e.id.replace(/^EMP/, ""), 10);
-    if (!isNaN(n)) maxSeq = Math.max(maxSeq, n);
-    await target.query(
-      `insert into employees (id, name, role, weekly_off, basic_salary, phone, join_date, address, aadhaar_enc, pan_enc, bank_account_enc, bank_ifsc_enc, created_at)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-       on conflict (id) do nothing`,
+    const existing = await target.query(`select id from employees where name = $1`, [e.name]);
+    if (existing.rows[0]) {
+      idMap[e.id] = existing.rows[0].id;
+      continue;
+    }
+    const inserted = await target.query(
+      `insert into employees (name, role, weekly_off, basic_salary, phone, join_date, address, aadhaar_enc, pan_enc, bank_account_enc, bank_ifsc_enc, created_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       returning id`,
       [
-        e.id, e.name, e.role ?? "", e.weekly_off, e.basic_salary, e.phone ?? "",
+        e.name, e.role ?? "", e.weekly_off, e.basic_salary, e.phone ?? "",
         localDateISO(e.join_date), e.address ?? "",
         encOrNull(e.aadhaar), encOrNull(e.pan), encOrNull(e.bank_account), encOrNull(e.bank_ifsc),
         e.created_at ?? new Date().toISOString(),
       ]
     );
+    idMap[e.id] = inserted.rows[0].id;
   }
-  await target.query(`select setval('employee_id_seq', $1, true)`, [maxSeq]);
-  console.log(`employees: ${employees.length} rows, employee_id_seq advanced to ${maxSeq}`);
+  console.log(`employees: ${employees.length} rows, id map:`, idMap);
 
   // ---------- Attendance ----------
   const attendanceRows = (await source.query(`select * from attendance order by id`)).rows;
@@ -95,18 +104,28 @@ try {
       `insert into attendance (employee_id, date, status, shift, leave_type, notes, marked_at, marked_by)
        values ($1,$2,$3,$4,$5,$6,$7,$8)
        on conflict (employee_id, date) do nothing`,
-      [a.employee_id, localDateISO(a.date), a.status, a.shift, a.leave_type, a.notes ?? "", a.marked_at ?? new Date().toISOString(), adminId]
+      [idMap[a.employee_id], localDateISO(a.date), a.status, a.shift, a.leave_type, a.notes ?? "", a.marked_at ?? new Date().toISOString(), adminId]
     );
   }
   console.log(`attendance: ${attendanceRows.length} rows`);
 
   // ---------- Leaves ----------
+  // No unique constraint exists on (employee_id, start_date, end_date, leave_type) to hang an
+  // ON CONFLICT off, so idempotency on re-run is an explicit existence check instead.
   const leaveRows = (await source.query(`select * from leaves order by id`)).rows;
   for (const l of leaveRows) {
+    const targetEmployeeId = idMap[l.employee_id];
+    const startDate = localDateISO(l.start_date);
+    const endDate = localDateISO(l.end_date);
+    const existing = await target.query(
+      `select 1 from leaves where employee_id = $1 and start_date = $2 and end_date = $3 and leave_type = $4`,
+      [targetEmployeeId, startDate, endDate, l.leave_type]
+    );
+    if (existing.rows[0]) continue;
     await target.query(
       `insert into leaves (employee_id, start_date, end_date, leave_type, days, notes, status, created_by, created_at)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [l.employee_id, localDateISO(l.start_date), localDateISO(l.end_date), l.leave_type, l.days, l.notes ?? "", l.status ?? "approved", adminId, l.created_at ?? new Date().toISOString()]
+      [targetEmployeeId, startDate, endDate, l.leave_type, l.days, l.notes ?? "", l.status ?? "approved", adminId, l.created_at ?? new Date().toISOString()]
     );
   }
   console.log(`leaves: ${leaveRows.length} rows`);
@@ -129,7 +148,7 @@ try {
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
        on conflict (employee_id, work_month) do nothing`,
       [
-        p.employee_id, workMonthToISO(p.work_month), localDateISO(p.paid_date),
+        idMap[p.employee_id], workMonthToISO(p.work_month), localDateISO(p.paid_date),
         p.basic_salary, p.leave_days, p.deductions, p.phone_recharge, p.gross_salary, p.net_salary, p.amount_paid, p.balance,
         localDateISO(p.due_date), p.payment_type, p.notes ?? "", adminId, p.created_at ?? new Date().toISOString(),
       ]

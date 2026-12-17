@@ -21,7 +21,11 @@ export function proxy(request: NextRequest) {
   }
 
   if (pathname === "/") {
-    return NextResponse.redirect(new URL("/dashboard", request.url));
+    // hr.urvarindia.com used to be the standalone urvar-hr app (Phase 1 cutover); the tunnel
+    // now points it at this app, so its root goes to /hr instead of the normal /dashboard.
+    const host = request.headers.get("host") ?? "";
+    const target = host.startsWith("hr.") ? "/hr" : "/dashboard";
+    return NextResponse.redirect(new URL(target, request.url));
   }
 
   return NextResponse.next();

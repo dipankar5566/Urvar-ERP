@@ -42,6 +42,22 @@ app actually does today.
   way in; this is the one addition to "mutations are Server Actions, not API routes" below.
 - **CRM's 33-file vitest accounting suite is ported with the code it tests** (roadmap Phase 4) —
   the one exception to "no test suite" in Test Expectations below, scoped to accounting only.
+- **Roadmap Phase 1 (HR into ERP) is done and live (2026-12-17).** `src/modules/hr/` and
+  `/hr` are the real HR module now — `employees`, `attendance`, `leaves`, `holidays`,
+  `salary_payments`, `hr_settings` in this database's own `public` schema, normal snake_case,
+  no `crm` schema involved (HR never lived in CRM). The standalone `D:\urvar-hr` app
+  (`urvar-attendance` PM2 process) is retired: its PM2 entry is deleted, the `hr.urvarindia.com`
+  Cloudflare tunnel (the standalone `Cloudflared` Windows service — the one *without* an app
+  suffix, distinct from `CloudflaredERP`/`CloudflaredCRM`/etc.) is stopped and its startup type
+  set to `Disabled`, and `urvar_hr`'s role (`urvar_hr_app`) has had write privileges revoked
+  (kept read-only as a rollback, not dropped — see `scripts/migrate-hr-data.mjs`'s header for
+  the cutover timeline). `employees.id` (`EMP00N`) is assigned by this database's own
+  `employee_id_seq` column default — **never** carry an id over from another source (the old
+  app's ids are not guaranteed to line up with ids this app already issued; `migrate-hr-data.mjs`
+  builds an explicit old-id → new-id map for exactly this reason). Aadhaar/PAN/bank fields are
+  AES-256-GCM-encrypted at rest via `src/lib/crypto.ts`, using the same `ENCRYPTION_KEY` CRM
+  uses. `src/proxy.ts` redirects `hr.urvarindia.com`'s `/` to `/hr` instead of the normal
+  `/dashboard`, by checking the request's `Host` header.
 
 ## Architecture rules
 
@@ -286,7 +302,9 @@ app actually does today.
   After a code change: `npx next build` then `npx pm2 restart urvar-erp`. Reboots are handled
   by the `pm2.exe` Windows service (Automatic, starts at boot, no logon needed), which runs
   `pm2 resurrect` from `C:\ProgramData\pm2\home\dump.pm2` — the same PM2 instance also runs
-  `urvar-crm`, `urvar-voice-agent`, `urvar-website` and `urvar-attendance`.
+  `urvar-crm`, `urvar-voice-agent`, `urvar-website` and `urvar-ai-web`. `urvar-attendance` (the
+  old standalone HR app) is gone — deleted from PM2 entirely as part of the Phase 1 HR cutover
+  above, not just stopped.
 - **Never `pm2 save` while any app is stopped — it freezes "stopped" into the reboot snapshot.**
   Resurrect restores every app in the exact state it was saved in, so a save taken mid-deploy
   (app stopped) means that app silently stays down after every reboot. This happened on
@@ -361,6 +379,8 @@ src/
                                  # Receipts tab (void), transfer, expiry, aging, stock trends
       procurement/              # vendors' purchase orders, approve/cancel/close workflow
       masters/                  # products, items, formulas, workflows, warehouses+zones, vendors, users
+      hr/                       # employees, attendance, leaves, holidays, payroll, contracts/
+                                 # payslips (print CSS), admin-only (Phase 1, see standing rules)
   components/
     ui/                          # shadcn/ui primitives (Base UI variant)
     app-shell.tsx                # sidebar nav (NAV array — add new top-level routes here; an entry
@@ -371,6 +391,7 @@ src/
   modules/                      # domain logic, no JSX — one folder per business domain
     auth/  masters/  production/  quality/  inventory/  procurement/  batches/  dashboard/  layout/
     tasks/                       # getMyTasks — read-only, derived on read like getBedLayout
+    hr/                          # employees/attendance/leaves/holidays/salary_payments/hr_settings
   lib/
     session.ts                   # requireUser / requireCapability / requireAdmin / getSessionUser
     permissions.ts               # ROLES, ROLE_LABELS, role → capability map, can()
@@ -387,8 +408,14 @@ src/
                                  # 0001_lot_void and 0002_batch_dispatches were applied to the
                                  # live DB by hand on 2026-11-21 (idempotent: IF NOT EXISTS)
     seed.ts  seed-beds.ts
-  proxy.ts                        # Next 16's middleware.ts equivalent — session cookie handling
+  proxy.ts                        # Next 16's middleware.ts equivalent — session cookie handling,
+                                  # and (since the HR cutover) hr.urvarindia.com's Host-based
+                                  # redirect to /hr instead of the normal /dashboard
 .claude/skills/verify/SKILL.md    # verification recipe + accumulated gotchas — read before testing
+scripts/migrate-hr-data.mjs       # one-off: copied D:\urvar-hr's data into this repo's HR tables
+                                  # (Phase 1 cutover, 2026-12-17) — ids remapped via employee_id_seq,
+                                  # not reused, since source ids can collide with ids this app
+                                  # already issued; re-runnable (name-based lookup, not ON CONFLICT)
 *.mjs (repo root)                 # verification scripts — releaseN-verify.mjs / cancel-reversal-verify.mjs
                                   # (scratch clone) and the older phaseN-verify.mjs / e2e-walkthrough.mjs
 backups/                          # git-ignored JSON snapshots taken before live DB repairs/migrations
