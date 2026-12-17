@@ -1,17 +1,19 @@
 <#
 .SYNOPSIS
-  Nightly pg_dump of all three live Postgres databases on this box — ERP,
-  CRM and HR — as Phase 0 of the ERP/CRM/HR unification roadmap (see
-  C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.md).
+  Nightly pg_dump of this box's live Postgres database(s) — originally ERP,
+  CRM and HR as Phase 0 of the ERP/CRM/HR unification roadmap (see
+  C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.md); now just
+  urvar_erp_dev, since the Phase 6 cutover (2026-12-17) made it the only live
+  database — urvar_crm and urvar_hr were dropped the same day, after a final
+  backup and past their planned retention window.
 
 .DESCRIPTION
   Reads the connection host/port/user/password out of this repo's .env
   DATABASE_URL (never hardcodes credentials) and dumps each database in
   Postgres custom format to its own D:\Backups\<dbname>\ folder, pruning
   dumps older than $RetentionDays. Modeled on D:\urvar-crm\scripts\backup-db.ps1,
-  generalized to cover all three databases from one scheduled task instead
-  of one per app — both urvar_erp_dev and urvar_hr had no backup at all
-  before this.
+  originally generalized to cover three databases from one scheduled task
+  instead of one per app.
 
   A failed/missing pg_dump.exe exits non-zero with a specific error rather
   than silently doing nothing — Task Scheduler's "Last Run Result" and this
@@ -26,7 +28,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $EnvFile = Join-Path $RepoRoot ".env"
 $BackupRoot = "D:\Backups"
 $RetentionDays = 14
-$Databases = @("urvar_erp_dev", "urvar_crm", "urvar_hr")
+$Databases = @("urvar_erp_dev")
 
 function Read-EnvVar {
     param([string]$Name, [string]$Path)
