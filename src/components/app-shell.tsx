@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
+  ChevronRight,
   Factory,
   LayoutDashboard,
   Map,
@@ -55,6 +56,7 @@ import { PermissionsProvider } from "@/components/permissions";
 import { FormDialog } from "@/components/form-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { can, ROLE_LABELS, type Capability } from "@/lib/permissions";
 import type { SessionUser } from "@/lib/session";
 
@@ -98,48 +100,116 @@ const NAV = [
   { href: "/masters", label: "Masters", icon: Settings2, adminOnly: true },
 ];
 
+type NavItem = (typeof NAV)[number];
+
+// Sidebar section a link belongs to. Dashboard has none: it is pinned above the
+// groups. Derived from the href so NAV above stays one line per link.
+function groupOf(href: string): string | null {
+  if (href === "/dashboard") return null;
+  if (href.startsWith("/accounting")) return "Accounting";
+  if (href === "/hr") return "HR";
+  if (["/sales", "/customers", "/quotations", "/orders", "/field-visits", "/calls", "/reports"].includes(href))
+    return "Sales";
+  if (href === "/masters") return "Admin";
+  return "Operations";
+}
+
+// Longest matching href wins, on a path-segment boundary — otherwise
+// "/accounting" (Chart of Accounts) stays highlighted on every /accounting/* page.
+function activeHref(pathname: string, items: NavItem[]): string | null {
+  let best: string | null = null;
+  for (const { href } of items) {
+    if ((pathname === href || pathname.startsWith(href + "/")) && (!best || href.length > best.length)) {
+      best = href;
+    }
+  }
+  return best;
+}
+
 export function AppShell({ user, children }: { user: SessionUser; children: React.ReactNode }) {
   const pathname = usePathname();
   const { resolvedTheme, setTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
+  // Groups the user has toggled by hand; the group holding the current page is
+  // always open (see isOpen) so the active link is never hidden.
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+
+  // Close the drawer on any navigation, including browser Back.
+  const [lastPath, setLastPath] = useState(pathname);
+  if (lastPath !== pathname) {
+    setLastPath(pathname);
+    setMobileOpen(false);
+  }
 
   const nav = NAV.filter(
     (n) =>
-      (!n.adminOnly || user.role === "admin") &&
+      (!("adminOnly" in n) || !n.adminOnly || user.role === "admin") &&
       (!("capability" in n) || !n.capability || can(user.role, n.capability))
+  );
+  const active = activeHref(pathname, nav);
+  const activeGroup = active ? groupOf(active) : null;
+  const pinned = nav.filter((n) => groupOf(n.href) === null);
+  const groupNames = Array.from(new Set(nav.map((n) => groupOf(n.href)).filter((g): g is string => g !== null)));
+  // A role that sees a single group (supervisor, store, ...) gets the flat list.
+  const flat = groupNames.length <= 1;
+  const isOpen = (g: string) => g === activeGroup || (toggled[g] ?? false);
+
+  const renderLink = (item: NavItem) => (
+    <Link
+      key={item.href}
+      href={item.href}
+      aria-current={item.href === active ? "page" : undefined}
+      className={cn(
+        "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+        item.href === active
+          ? "bg-sidebar-accent text-sidebar-accent-foreground"
+          : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+      )}
+    >
+      <item.icon className="h-4 w-4" />
+      {item.label}
+    </Link>
   );
 
   const sidebar = (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 px-4 py-5">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 items-center gap-2 px-4 py-5">
         <Image src="/urvar-mark.png" alt="" width={28} height={29} className="h-7 w-auto shrink-0" />
         <div>
           <div className="text-sm font-semibold leading-none">Urvar ERP</div>
           <div className="mt-0.5 text-xs text-muted-foreground">Tantipara Plant</div>
         </div>
       </div>
-      <nav className="flex-1 space-y-1 px-2">
-        {nav.map((item) => {
-          const active = pathname.startsWith(item.href);
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              onClick={() => setMobileOpen(false)}
-              className={cn(
-                "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                active
-                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                  : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
-              )}
-            >
-              <item.icon className="h-4 w-4" />
-              {item.label}
-            </Link>
-          );
-        })}
+      {/* The nav is its own scroll container: with 37 links the footer (Change
+          password / Sign out) would otherwise be pushed off-screen and
+          unreachable, and the page behind would scroll instead. */}
+      <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-2">
+        {flat ? (
+          nav.map(renderLink)
+        ) : (
+          <>
+            {pinned.map(renderLink)}
+            {groupNames.map((g) => {
+              const open = isOpen(g);
+              return (
+                <div key={g} className="pt-1">
+                  <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setToggled((t) => ({ ...t, [g]: !open }))}
+                    className="flex w-full items-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground hover:text-sidebar-foreground"
+                  >
+                    <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-90")} />
+                    {g}
+                  </button>
+                  {open && <div className="space-y-1">{nav.filter((n) => groupOf(n.href) === g).map(renderLink)}</div>}
+                </div>
+              );
+            })}
+          </>
+        )}
       </nav>
-      <div className="border-t border-sidebar-border px-4 py-3">
+      <div className="shrink-0 border-t border-sidebar-border px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <div className="mb-2 flex items-center justify-between">
           <div>
             <div className="text-sm font-medium">{user.name}</div>
@@ -194,22 +264,20 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
     <div className="flex min-h-screen">
       {/* Desktop sidebar — a visibly distinct, slightly deeper shade than the
           content area (bg-sidebar, not bg-card) is the defining Notion trait. */}
-      <aside className="hidden w-60 shrink-0 border-r border-sidebar-border bg-sidebar md:block print:hidden">
+      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 border-r border-sidebar-border bg-sidebar md:block print:hidden">
         {sidebar}
       </aside>
 
-      {/* Mobile drawer */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 md:hidden">
-          <div className="absolute inset-0 bg-black/50" onClick={() => setMobileOpen(false)} />
-          <aside className="absolute left-0 top-0 h-full w-64 border-r border-sidebar-border bg-sidebar">
-            {sidebar}
-          </aside>
-        </div>
-      )}
+      {/* Mobile drawer — Base UI dialog: scroll lock, Escape, focus trap, portal. */}
+      <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+        <SheetContent side="left" showCloseButton={false} className="h-dvh gap-0 bg-sidebar p-0 data-[side=left]:w-64 md:hidden">
+          <SheetTitle className="sr-only">Navigation</SheetTitle>
+          {sidebar}
+        </SheetContent>
+      </Sheet>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center gap-3 border-b px-4 md:hidden print:hidden">
+        <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-3 border-b bg-background/95 px-4 backdrop-blur box-content pt-[env(safe-area-inset-top)] md:hidden print:hidden">
           <Button variant="ghost" size="icon" onClick={() => setMobileOpen(true)} aria-label="Menu">
             <Menu className="h-5 w-5" />
           </Button>

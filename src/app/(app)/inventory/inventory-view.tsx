@@ -159,7 +159,7 @@ export function InventoryView({
             Stock is updated automatically by goods receipts and production.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {canReceive && (
           <FormDialog
             title="Goods Receipt"

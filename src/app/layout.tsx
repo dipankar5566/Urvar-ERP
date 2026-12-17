@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist_Mono } from "next/font/google";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
@@ -16,6 +16,10 @@ export const metadata: Metadata = {
   title: "Urvar ERP",
   description: "Manufacturing ERP for Urvar Natural Pvt. Ltd.",
 };
+
+// viewport-fit=cover lets env(safe-area-inset-*) report real values on notched
+// phones, which the sticky mobile header and the drawer footer pad themselves with.
+export const viewport: Viewport = { viewportFit: "cover" };
 
 // Runs synchronously from the server-rendered HTML, before hydration, to
 // apply the stored/system theme class before first paint — replaces
