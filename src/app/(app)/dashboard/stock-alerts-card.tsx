@@ -7,24 +7,20 @@ import { Button } from "@/components/ui/button";
 import { PODialog } from "@/app/(app)/procurement/procurement-view";
 import type { Vendor, Item } from "@/modules/masters/types";
 import type { RateHistoryRow } from "@/modules/procurement/queries";
-import type { DashboardData } from "@/modules/dashboard/queries";
+import type { Expiring, LowStockRow } from "@/modules/dashboard/inventory";
 import { fmtQty } from "@/lib/format";
-import { useCan } from "@/components/permissions";
 
+// `quickPo` is null unless the server found the role has purchasing — the
+// vendor/rate/item data is not even fetched for other roles.
 export function StockAlertsCard({
   lowStock,
   expiring,
-  vendors,
-  items,
-  rateHistory,
+  quickPo,
 }: {
-  lowStock: DashboardData["lowStock"];
-  expiring: DashboardData["expiring"];
-  vendors: Vendor[];
-  items: Item[];
-  rateHistory: RateHistoryRow[];
+  lowStock: LowStockRow[];
+  expiring: Expiring;
+  quickPo: { vendors: Vendor[]; items: Item[]; rateHistory: RateHistoryRow[] } | null;
 }) {
-  const canBuy = useCan("purchasing");
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
@@ -50,11 +46,11 @@ export function StockAlertsCard({
                   <span className="ml-auto font-mono text-muted-foreground">
                     {fmtQty(s.qty)} / {fmtQty(s.reorderLevel)} {s.uom}
                   </span>
-                  {canBuy && vendors.length > 0 && (
+                  {quickPo && quickPo.vendors.length > 0 && (
                     <PODialog
-                      vendors={vendors}
-                      items={items}
-                      rateHistory={rateHistory}
+                      vendors={quickPo.vendors}
+                      items={quickPo.items}
+                      rateHistory={quickPo.rateHistory}
                       initialItemId={s.itemId}
                       trigger={
                         <Button variant="ghost" size="icon-sm" aria-label={`Order ${s.itemName}`}>

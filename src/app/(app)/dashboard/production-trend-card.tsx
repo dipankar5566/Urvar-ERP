@@ -3,12 +3,18 @@
 import { useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { NativeSelect } from "@/components/form-dialog";
-import { DateAreaChart, fillDays } from "@/components/charts";
-import type { DashboardData } from "@/modules/dashboard/queries";
+import { DateAreaChart, fillDateRange } from "@/components/charts";
+import type { ProductionTrendRow } from "@/modules/dashboard/production";
 
-const DAYS = 30;
-
-export function ProductionTrendCard({ trend }: { trend: DashboardData["productionTrend"] }) {
+export function ProductionTrendCard({
+  trend,
+  from,
+  to,
+}: {
+  trend: ProductionTrendRow[];
+  from: string;
+  to: string;
+}) {
   // One product at a time — products have different units (ton/litre/kg), so
   // their series never share an axis.
   const productList = useMemo(() => {
@@ -30,13 +36,13 @@ export function ProductionTrendCard({ trend }: { trend: DashboardData["productio
     for (const r of trend) {
       if (r.productId === active.productId) byDate.set(r.date, (byDate.get(r.date) ?? 0) + r.qty);
     }
-    return fillDays(byDate, DAYS, false);
-  }, [trend, active]);
+    return fillDateRange(byDate, from, to, false);
+  }, [trend, active, from, to]);
 
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between gap-3">
-        <CardTitle className="text-base">Production Trend (30 days)</CardTitle>
+        <CardTitle className="text-base">Production Trend</CardTitle>
         {productList.length > 1 && (
           <NativeSelect
             className="max-w-[220px]"
@@ -56,7 +62,7 @@ export function ProductionTrendCard({ trend }: { trend: DashboardData["productio
         {active ? (
           <DateAreaChart data={data} unit={active.uom} />
         ) : (
-          <p className="text-sm text-muted-foreground">No production in the last 30 days.</p>
+          <p className="text-sm text-muted-foreground">No production between {from} and {to}.</p>
         )}
       </CardContent>
     </Card>

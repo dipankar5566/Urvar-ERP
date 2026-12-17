@@ -4,9 +4,9 @@ import Link from "next/link";
 import { AlertTriangle, ArrowRight } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { MAINTENANCE_TASK_LABELS } from "@/modules/layout/types";
-import type { DashboardData } from "@/modules/dashboard/queries";
+import type { MaintenanceAlert } from "@/modules/dashboard/production";
 
-export function MaintenanceAlertsCard({ alerts }: { alerts: DashboardData["maintenanceAlerts"] }) {
+export function MaintenanceAlertsCard({ alerts }: { alerts: MaintenanceAlert[] }) {
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">

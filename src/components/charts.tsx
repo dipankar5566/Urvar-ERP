@@ -104,6 +104,34 @@ export function fillDays(
   return out;
 }
 
+// Same as fillDays but over an explicit inclusive ISO date range (dashboard
+// periods), so the x-axis matches the selected range exactly.
+export function fillDateRange(
+  byDate: Map<string, number>,
+  fromISO: string,
+  toISO: string,
+  carryForward: boolean,
+  opening = 0
+): DatePoint[] {
+  const out: DatePoint[] = [];
+  let level = opening;
+  const [fy, fm, fd] = fromISO.split("-").map(Number);
+  const [ty, tm, td] = toISO.split("-").map(Number);
+  const end = Date.UTC(ty, tm - 1, td);
+  for (let t = Date.UTC(fy, fm - 1, fd); t <= end; t += 86_400_000) {
+    const d = new Date(t);
+    const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+    const v = byDate.get(key);
+    if (carryForward) {
+      level += v ?? 0;
+      out.push({ date: key, value: Number(level.toFixed(3)) });
+    } else {
+      out.push({ date: key, value: v ?? 0 });
+    }
+  }
+  return out;
+}
+
 export type CategoryPoint = { name: string; value: number };
 
 /** One categorical series (a count per status, a revenue total per state) —

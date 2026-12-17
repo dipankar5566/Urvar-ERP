@@ -674,3 +674,17 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   it 500s the whole dashboard with "column `state` does not exist" the moment any user logs in,
   which looks like a broken login rather than a missing migration. Apply 0004 through the latest
   numbered migration file every time, not just the ones whose own phase you're verifying.
+
+## Gotchas from dashboard Release 2
+
+- `dotenv` v17 prints an "injected env" tip to stdout. When building `DATABASE_URL` for the scratch
+  server with `node -e "require('dotenv').config()..."` inside `$(...)`, pass `{ quiet: true }` or the tip is
+  prepended to the URL and every query dies with `getaddrinfo ENOTFOUND base` (login returns 500).
+- Never wait on `networkidle` against `next dev` — HMR/polling keeps it from settling. Wait for a
+  selector (`main h2`) instead, and for `[role=status][aria-label="Loading section"]` to disappear.
+- `pg_stat_user_tables` counters are flushed lazily (up to ~10s idle). A "no queries touched table X"
+  check needs a ~12s settle, plus a positive control (a page that does read X) to prove the measure works.
+- The Plivo softphone SDK logs `[ERROR] ... Failed to fetch` on every admin page in a scratch
+  environment; filter `PlivoSDK` out of console-error assertions.
+- Seeding verify rows: make the script idempotent (delete its own `R2-TEST-*` rows first) — a failed
+  run otherwise leaves them behind and the next run hits unique `batch_no`.
