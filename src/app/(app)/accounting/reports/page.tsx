@@ -11,6 +11,7 @@ import React from "react";
 import Link from "next/link";
 import { requireCapability } from "@/lib/session";
 import { localDateISO, parseStoredDate } from "@/lib/dates";
+import { toInstantRange } from "@/modules/dashboard/period";
 import { formatInr, money } from "@/lib/accounting/money";
 import { fmtQty } from "@/lib/format";
 import {
@@ -82,7 +83,10 @@ export default async function ReportsPage(props: PageProps<"/accounting/reports"
   const data = await getReportData(reportId, {
     asOf: report.needs === "asOf" ? new Date(asOf) : undefined,
     from: needsRange ? new Date(from) : undefined,
-    to: needsRange ? new Date(to) : undefined,
+    // Treat `to` as the END of that calendar day (IST) — a bare `new Date(to)`
+    // on a date-only string lands at its UTC midnight start, silently
+    // excluding everything that happened on the "to" day itself.
+    to: needsRange ? toInstantRange({ from, to }).end : undefined,
     accountId: report.needs === "accountRange" ? accountId : undefined,
     partyId: report.needs === "partyRange" ? partyId : report.needs === "customerRange" ? partyId : undefined,
     partyType: report.needs === "partyRange" ? partyType : undefined,

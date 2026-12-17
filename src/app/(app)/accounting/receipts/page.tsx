@@ -11,11 +11,21 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { CancelReceiptButton } from "./receipt-actions";
 
-export default async function ReceiptsPage({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
+export default async function ReceiptsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; from?: string; to?: string }>;
+}) {
   await requireCapability("accounts");
-  const { page } = await searchParams;
-  const pageNum = Math.max(1, Number(page) || 1);
-  const { receipts, total, pageSize } = await getReceipts(pageNum);
+  const sp = await searchParams;
+  const pageNum = Math.max(1, Number(sp.page) || 1);
+  const filter = { from: sp.from, to: sp.to };
+  const hasFilter = !!(filter.from || filter.to);
+  const { receipts, total, pageSize } = await getReceipts(pageNum, filter);
+  const filterQuery: Record<string, string> = {};
+  if (filter.from) filterQuery.from = filter.from;
+  if (filter.to) filterQuery.to = filter.to;
+  const pageHref = (p: number) => `/accounting/receipts?${new URLSearchParams({ ...filterQuery, page: String(p) }).toString()}`;
 
   return (
     <div className="space-y-6">
@@ -23,6 +33,15 @@ export default async function ReceiptsPage({ searchParams }: { searchParams: Pro
         <h1 className="text-2xl font-semibold">Receipts</h1>
         <p className="text-sm text-muted-foreground">{total === 0 ? "No receipts recorded yet." : `${total} receipt${total === 1 ? "" : "s"}. Record one from the invoice it settles.`}</p>
       </div>
+
+      {hasFilter && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          Filtered · {filter.from ?? "…"} to {filter.to ?? "…"}
+          <Link href="/accounting/receipts" className="underline">
+            Clear filter
+          </Link>
+        </div>
+      )}
 
       {receipts.length === 0 ? (
         <Card>
@@ -74,12 +93,12 @@ export default async function ReceiptsPage({ searchParams }: { searchParams: Pro
           </span>
           <div className="flex gap-2">
             {pageNum > 1 && (
-              <Link className="underline" href={`/accounting/receipts?page=${pageNum - 1}`}>
+              <Link className="underline" href={pageHref(pageNum - 1)}>
                 Previous
               </Link>
             )}
             {pageNum * pageSize < total && (
-              <Link className="underline" href={`/accounting/receipts?page=${pageNum + 1}`}>
+              <Link className="underline" href={pageHref(pageNum + 1)}>
                 Next
               </Link>
             )}

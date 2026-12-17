@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { requireUser } from "@/lib/session";
 import { getBatches, getBatchCostYieldSeries } from "@/modules/batches/queries";
 import { BatchesView } from "./batches-view";
@@ -9,7 +10,9 @@ export default async function BatchesPage() {
   const series = await getBatchCostYieldSeries();
   return (
     <div>
-      <BatchesView batches={batches} />
+      <Suspense>
+        <BatchesView batches={batches} />
+      </Suspense>
       <CostYieldCard series={series} />
     </div>
   );

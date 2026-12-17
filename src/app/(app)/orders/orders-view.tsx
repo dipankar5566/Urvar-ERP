@@ -12,13 +12,39 @@ function money(v: string): string {
   return fmtMoney(Number(v));
 }
 
-export function OrdersView({ orders }: { orders: OrderRow[] }) {
+export function OrdersView({
+  orders,
+  activeFilter,
+}: {
+  orders: OrderRow[];
+  activeFilter?: { status?: string; from?: string; to?: string };
+}) {
+  const hasFilter = !!(activeFilter?.status || activeFilter?.from || activeFilter?.to);
   return (
     <div>
       <div className="mb-4">
         <h1 className="text-2xl font-semibold">Orders</h1>
         <p className="text-sm text-muted-foreground">Created by quotation acceptance — unification roadmap Phase 3c. CRM never had this page.</p>
       </div>
+
+      {hasFilter && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          Filtered
+          {activeFilter?.status && (
+            <span>
+              · status <span className="font-medium text-foreground">{activeFilter.status}</span>
+            </span>
+          )}
+          {(activeFilter?.from || activeFilter?.to) && (
+            <span>
+              · {activeFilter.from ?? "…"} to {activeFilter.to ?? "…"}
+            </span>
+          )}
+          <Link href="/orders" className="underline">
+            Clear filter
+          </Link>
+        </div>
+      )}
 
       <Table>
         <TableHeader>

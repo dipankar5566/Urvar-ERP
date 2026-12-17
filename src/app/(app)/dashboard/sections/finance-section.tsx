@@ -5,7 +5,7 @@ import type { Role } from "@/lib/permissions";
 import { AGEING_BUCKET_KEYS, AGEING_BUCKET_LABELS } from "@/lib/accounting/financial-reports";
 import type { AgeingTotals } from "@/lib/accounting/ageing-totals";
 import { getFinanceKpis } from "@/modules/dashboard/finance";
-import type { Period } from "@/modules/dashboard/period";
+import { drillQuery, type Period } from "@/modules/dashboard/period";
 import { canSee } from "@/modules/dashboard/sections";
 import { SectionHeading } from "./section-heading";
 
@@ -76,7 +76,7 @@ export async function FinanceSection({ period, role }: { period: Period; role: R
           value={fmtMoney(kpis.collectionsCur.toNumber())}
           delta={{ current: kpis.collectionsCur.toNumber(), previous: kpis.collectionsPrev.toNumber() }}
           hint="receipts posted, vs previous period"
-          href="/accounting/receipts"
+          href={`/accounting/receipts${drillQuery(period)}`}
         />
       </div>
 

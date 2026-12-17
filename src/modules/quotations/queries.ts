@@ -1,8 +1,11 @@
-import { eq, desc } from "drizzle-orm";
+import { and, eq, desc, gte, lte } from "drizzle-orm";
 import { db } from "@/db";
 import { crmQuotations, crmQuotationItems, crmProducts, crmLeads, crmCustomers, crmOrders, crmOrderItems, crmUsers } from "@/db/crm-schema";
 
-export async function getQuotations() {
+export async function getQuotations(filter?: { status?: string }) {
+  const conditions = [];
+  if (filter?.status) conditions.push(eq(crmQuotations.status, filter.status as (typeof crmQuotations.status)["_"]["data"]));
+
   return db
     .select({
       id: crmQuotations.id,
@@ -19,6 +22,7 @@ export async function getQuotations() {
     .leftJoin(crmLeads, eq(crmLeads.id, crmQuotations.leadId))
     .leftJoin(crmCustomers, eq(crmCustomers.id, crmQuotations.customerId))
     .leftJoin(crmUsers, eq(crmUsers.id, crmQuotations.createdById))
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(desc(crmQuotations.createdAt))
     .limit(300);
 }
@@ -59,7 +63,12 @@ export type QuotationDetail = NonNullable<Awaited<ReturnType<typeof getQuotation
 
 // ---------- Orders ----------
 
-export async function getOrders() {
+export async function getOrders(filter?: { status?: string; from?: string; to?: string }) {
+  const conditions = [];
+  if (filter?.status) conditions.push(eq(crmOrders.status, filter.status as (typeof crmOrders.status)["_"]["data"]));
+  if (filter?.from) conditions.push(gte(crmOrders.orderedAt, filter.from));
+  if (filter?.to) conditions.push(lte(crmOrders.orderedAt, filter.to));
+
   return db
     .select({
       id: crmOrders.id,
@@ -75,6 +84,7 @@ export async function getOrders() {
     })
     .from(crmOrders)
     .innerJoin(crmCustomers, eq(crmCustomers.id, crmOrders.customerId))
+    .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(desc(crmOrders.orderedAt))
     .limit(300);
 }

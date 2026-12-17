@@ -61,8 +61,9 @@ export function HrView(props: {
   users: { id: number; name: string }[];
   grid: Grid;
   monthISO: string;
+  initialTab?: string;
 }) {
-  const { employees, holidays, leaves, payments, settings, users, grid, monthISO } = props;
+  const { employees, holidays, leaves, payments, settings, users, grid, monthISO, initialTab = "employees" } = props;
   const [attendanceDate, setAttendanceDate] = useState(localDateISO());
 
   const dateInGrid = grid[0]?.days.some((d) => d.date === attendanceDate) ?? false;
@@ -75,7 +76,7 @@ export function HrView(props: {
         encrypted at rest.
       </p>
 
-      <Tabs defaultValue="employees" className="mt-6">
+      <Tabs defaultValue={initialTab} className="mt-6">
         <TabsList className="flex-wrap">
           <TabsTrigger value="employees">Employees</TabsTrigger>
           <TabsTrigger value="attendance">Attendance</TabsTrigger>

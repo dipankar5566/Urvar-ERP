@@ -247,12 +247,14 @@ export function QuotationsView({
   customers,
   leads,
   hasCrmIdentity,
+  activeStatus,
 }: {
   quotations: QuotationRow[];
   products: Product[];
   customers: CustomerRow[];
   leads: LeadRow[];
   hasCrmIdentity: boolean;
+  activeStatus?: string;
 }) {
   return (
     <div>
@@ -263,6 +265,15 @@ export function QuotationsView({
         </div>
         {hasCrmIdentity && <NewQuotationDialog products={products} customers={customers} leads={leads} />}
       </div>
+
+      {activeStatus && (
+        <div className="mb-3 flex items-center gap-2 text-sm text-muted-foreground">
+          Filtered by status: <span className="font-medium text-foreground">{activeStatus}</span>
+          <Link href="/quotations" className="underline">
+            Clear filter
+          </Link>
+        </div>
+      )}
 
       <Table>
         <TableHeader>

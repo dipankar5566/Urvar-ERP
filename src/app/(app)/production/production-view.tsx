@@ -51,7 +51,7 @@ export function ProductionView({
   const requestedProductId = searchParams.get("productId");
   const requestedQty = searchParams.get("qty");
 
-  const [filter, setFilter] = useState<string>("all");
+  const [filter, setFilter] = useState<string>(searchParams.get("status") ?? "all");
   const [productId, setProductId] = useState<number>(
     (requestedProductId && Number(requestedProductId)) || products[0]?.id || 0
   );

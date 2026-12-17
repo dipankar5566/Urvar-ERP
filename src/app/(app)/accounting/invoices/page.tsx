@@ -9,11 +9,23 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-export default async function InvoicesPage({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
+export default async function InvoicesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; status?: string; from?: string; to?: string; overdue?: string }>;
+}) {
   await requireCapability("accounts");
-  const { page } = await searchParams;
-  const pageNum = Math.max(1, Number(page) || 1);
-  const { invoices, total, pageSize } = await getSalesInvoices(pageNum);
+  const sp = await searchParams;
+  const pageNum = Math.max(1, Number(sp.page) || 1);
+  const filter = { status: sp.status, from: sp.from, to: sp.to, overdue: sp.overdue === "1" };
+  const hasFilter = !!(filter.status || filter.from || filter.to || filter.overdue);
+  const { invoices, total, pageSize } = await getSalesInvoices(pageNum, filter);
+  const filterQuery: Record<string, string> = {};
+  if (filter.status) filterQuery.status = filter.status;
+  if (filter.from) filterQuery.from = filter.from;
+  if (filter.to) filterQuery.to = filter.to;
+  if (filter.overdue) filterQuery.overdue = "1";
+  const pageHref = (p: number) => `/accounting/invoices?${new URLSearchParams({ ...filterQuery, page: String(p) }).toString()}`;
 
   return (
     <div className="space-y-6">
@@ -26,6 +38,26 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
           Create Invoice
         </Button>
       </div>
+
+      {hasFilter && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          Filtered
+          {filter.status && (
+            <span>
+              · status <span className="font-medium text-foreground">{filter.status}</span>
+            </span>
+          )}
+          {(filter.from || filter.to) && (
+            <span>
+              · {filter.from ?? "…"} to {filter.to ?? "…"}
+            </span>
+          )}
+          {filter.overdue && <span className="font-medium text-foreground">· overdue</span>}
+          <Link href="/accounting/invoices" className="underline">
+            Clear filter
+          </Link>
+        </div>
+      )}
 
       {invoices.length === 0 ? (
         <Card>
@@ -75,12 +107,12 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
           </span>
           <div className="flex gap-2">
             {pageNum > 1 && (
-              <Link className="underline" href={`/accounting/invoices?page=${pageNum - 1}`}>
+              <Link className="underline" href={pageHref(pageNum - 1)}>
                 Previous
               </Link>
             )}
             {pageNum * pageSize < total && (
-              <Link className="underline" href={`/accounting/invoices?page=${pageNum + 1}`}>
+              <Link className="underline" href={pageHref(pageNum + 1)}>
                 Next
               </Link>
             )}

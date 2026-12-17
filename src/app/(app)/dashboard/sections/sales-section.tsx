@@ -5,7 +5,7 @@ import { fmtMoney, fmtQty } from "@/lib/format";
 import type { Role } from "@/lib/permissions";
 import { LEAD_STATUS_LABELS } from "@/modules/sales/badges";
 import { getOpenPipeline, getOrderValueTrend, getSalesKpis } from "@/modules/dashboard/sales";
-import { trendSpan, type Period } from "@/modules/dashboard/period";
+import { drillQuery, trendSpan, type Period } from "@/modules/dashboard/period";
 import { canSee } from "@/modules/dashboard/sections";
 import { OrderValueTrendCard } from "../order-value-trend-card";
 import { SectionHeading } from "./section-heading";
@@ -13,6 +13,7 @@ import { SectionHeading } from "./section-heading";
 export async function SalesSection({ period, role }: { period: Period; role: Role }) {
   if (!canSee(role, "sales")) return null;
   const span = trendSpan(period);
+  const ordersHref = `/orders${drillQuery(period)}`;
   const [kpis, pipeline, trend] = await Promise.all([
     getSalesKpis(period.current, period.previous),
     getOpenPipeline(),
@@ -29,28 +30,28 @@ export async function SalesSection({ period, role }: { period: Period; role: Rol
           value={fmtQty(kpis.newLeadsCur)}
           delta={{ current: kpis.newLeadsCur, previous: kpis.newLeadsPrev }}
           hint="vs previous period"
-          href="/sales"
+          href="/sales?tab=leads"
         />
         <KpiCard
           label="Won leads"
           value={fmtQty(kpis.wonLeadsCur)}
           delta={{ current: kpis.wonLeadsCur, previous: kpis.wonLeadsPrev }}
           hint="vs previous period"
-          href="/sales"
+          href="/sales?tab=leads&status=WON"
         />
         <KpiCard
           label="Quotations sent"
           value={fmtMoney(kpis.quotationsSentValueCur.toNumber())}
           delta={{ current: kpis.quotationsSentValueCur.toNumber(), previous: kpis.quotationsSentValuePrev.toNumber() }}
           hint="value, vs previous period"
-          href="/quotations"
+          href="/quotations?status=SENT"
         />
         <KpiCard
           label="Orders booked"
           value={fmtMoney(kpis.ordersBookedValueCur.toNumber())}
           delta={{ current: kpis.ordersBookedValueCur.toNumber(), previous: kpis.ordersBookedValuePrev.toNumber() }}
           hint={`${fmtQty(kpis.ordersBookedCountCur)} orders`}
-          href="/orders"
+          href={ordersHref}
         />
       </div>
 

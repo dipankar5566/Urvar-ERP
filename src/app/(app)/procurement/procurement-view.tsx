@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCan } from "@/components/permissions";
 import { useState, useTransition } from "react";
 import { Plus, Trash2, Eye } from "lucide-react";
@@ -58,6 +59,7 @@ export function ProcurementView({
   rateHistory,
   purchaseInvoices,
   items,
+  today,
 }: {
   user: SessionUser;
   vendors: Vendor[];
@@ -66,8 +68,31 @@ export function ProcurementView({
   rateHistory: RateHistoryRow[];
   purchaseInvoices: PurchaseInvoiceByPO[];
   items: Item[];
+  today: string;
 }) {
   const canBuy = useCan("purchasing");
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const statusFilter = searchParams.get("status") ?? "all";
+
+  function isOverdue(po: PurchaseOrderRow): boolean {
+    return (po.status === "approved" || po.status === "partially_received") && !!po.expectedDeliveryDate && po.expectedDeliveryDate < today;
+  }
+
+  const filteredOrders =
+    statusFilter === "all"
+      ? purchaseOrders
+      : statusFilter === "overdue"
+        ? purchaseOrders.filter(isOverdue)
+        : purchaseOrders.filter((po) => po.status === statusFilter);
+
+  function setStatusFilter(value: string) {
+    const params = new URLSearchParams(searchParams);
+    if (value === "all") params.delete("status");
+    else params.set("status", value);
+    router.replace(`/procurement${params.size > 0 ? `?${params.toString()}` : ""}`);
+  }
+
   return (
     <div>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -91,7 +116,22 @@ export function ProcurementView({
         )}
       </div>
 
-      <div className="mt-6 overflow-x-auto rounded-lg border">
+      <div className="mt-4 flex items-center gap-2">
+        <Label htmlFor="po-status-filter" className="text-sm text-muted-foreground">
+          Status
+        </Label>
+        <NativeSelect id="po-status-filter" className="w-48" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <option value="all">All</option>
+          <option value="draft">Draft</option>
+          <option value="approved">Approved</option>
+          <option value="partially_received">Partially Received</option>
+          <option value="overdue">Overdue delivery</option>
+          <option value="closed">Closed</option>
+          <option value="cancelled">Cancelled</option>
+        </NativeSelect>
+      </div>
+
+      <div className="mt-4 overflow-x-auto rounded-lg border">
         <Table>
           <TableHeader>
             <TableRow>
@@ -106,14 +146,14 @@ export function ProcurementView({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {purchaseOrders.length === 0 && (
+            {filteredOrders.length === 0 && (
               <TableRow>
                 <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
-                  No purchase orders yet.
+                  {purchaseOrders.length === 0 ? "No purchase orders yet." : "No purchase orders match this filter."}
                 </TableCell>
               </TableRow>
             )}
-            {purchaseOrders.map((po) => (
+            {filteredOrders.map((po) => (
               <TableRow key={po.id}>
                 <TableCell className="font-medium">{po.poNo}</TableCell>
                 <TableCell>{po.vendorName}</TableCell>

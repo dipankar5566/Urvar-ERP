@@ -11,8 +11,10 @@ import {
 } from "@/modules/hr/queries";
 import { HrView } from "./hr-view";
 
-export default async function HrPage() {
+export default async function HrPage(props: PageProps<"/hr">) {
   await requireCapability("hr");
+  const sp = await props.searchParams;
+  const initialTab = (Array.isArray(sp.tab) ? sp.tab[0] : sp.tab) ?? "employees";
 
   const monthISO = localDateISO().slice(0, 7);
   const [employees, holidays, leaves, payments, settings, users, grid] = await Promise.all([
@@ -35,6 +37,7 @@ export default async function HrPage() {
       users={users}
       grid={grid}
       monthISO={monthISO}
+      initialTab={initialTab}
     />
   );
 }

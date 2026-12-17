@@ -2,6 +2,7 @@ import { db } from "@/db";
 import { items } from "@/db/schema";
 import { asc } from "drizzle-orm";
 import { requireUser } from "@/lib/session";
+import { localDateISO } from "@/lib/dates";
 import {
   getVendors,
   getPurchaseOrders,
@@ -31,6 +32,7 @@ export default async function ProcurementPage() {
       rateHistory={rateHistory}
       purchaseInvoices={purchaseInvoices}
       items={itemRows}
+      today={localDateISO()}
     />
   );
 }

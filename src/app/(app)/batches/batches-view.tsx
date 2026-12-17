@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Download } from "lucide-react";
 import {
   Table,
@@ -18,6 +19,9 @@ import { QC_BADGE } from "@/modules/batches/badges";
 import { fmtQty, fmtPct } from "@/lib/format";
 
 export function BatchesView({ batches }: { batches: BatchRow[] }) {
+  const searchParams = useSearchParams();
+  const qcFilter = searchParams.get("qc");
+  const filteredBatches = qcFilter ? batches.filter((b) => b.qcStatus === qcFilter) : batches;
   function exportCsv() {
     const header = "Batch,Product,Order,Mfg Date,Expiry,Qty,UoM,Yield %,QC Status,Warehouse\n";
     const rows = batches
@@ -58,6 +62,15 @@ export function BatchesView({ batches }: { batches: BatchRow[] }) {
         </Button>
       </div>
 
+      {qcFilter && (
+        <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+          Filtered by QC status: <span className="font-medium text-foreground">{QC_BADGE[qcFilter]?.label ?? qcFilter}</span>
+          <Link href="/batches" className="underline">
+            Clear filter
+          </Link>
+        </div>
+      )}
+
       <div className="mt-6 overflow-x-auto rounded-lg border">
         <Table>
           <TableHeader>
@@ -72,14 +85,14 @@ export function BatchesView({ batches }: { batches: BatchRow[] }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {batches.length === 0 && (
+            {filteredBatches.length === 0 && (
               <TableRow>
                 <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
-                  No batches yet — complete a production order to create one.
+                  {batches.length === 0 ? "No batches yet — complete a production order to create one." : "No batches match this filter."}
                 </TableCell>
               </TableRow>
             )}
-            {batches.map((b) => {
+            {filteredBatches.map((b) => {
               const qc = QC_BADGE[b.qcStatus];
               return (
                 <TableRow key={b.id}>

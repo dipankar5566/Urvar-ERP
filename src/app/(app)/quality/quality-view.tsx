@@ -34,11 +34,13 @@ export function QualityView({
   batches,
   capas,
   users,
+  initialTab = "incoming",
 }: {
   lots: LotForInspection[];
   batches: BatchForQC[];
   capas: CapaRow[];
   users: { id: number; name: string }[];
+  initialTab?: string;
 }) {
   const canQc = useCan("quality");
   return (
@@ -48,7 +50,7 @@ export function QualityView({
         Incoming inspection, batch testing, and corrective/preventive actions.
       </p>
 
-      <Tabs defaultValue="incoming" className="mt-6">
+      <Tabs defaultValue={initialTab} className="mt-6">
         <TabsList>
           <TabsTrigger value="incoming">Incoming Inspection</TabsTrigger>
           <TabsTrigger value="testing">Batch Testing</TabsTrigger>

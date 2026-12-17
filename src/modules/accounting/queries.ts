@@ -1,5 +1,5 @@
 // Phase 4a/4b (unification roadmap) — ledger core and sales-side read queries.
-import { and, count, desc, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne } from "drizzle-orm";
 import { db } from "@/db";
 import {
   crmAccountMappings,
@@ -273,8 +273,24 @@ export async function getInvoicesForOrder(orderId: string) {
 
 const INVOICE_PAGE_SIZE = 50;
 
-export async function getSalesInvoices(page: number) {
+export async function getSalesInvoices(
+  page: number,
+  filter?: { status?: string; from?: string; to?: string; overdue?: boolean }
+) {
   const offset = (Math.max(1, page) - 1) * INVOICE_PAGE_SIZE;
+  const conditions = [];
+  if (filter?.status) conditions.push(eq(crmSalesInvoices.status, filter.status as (typeof crmSalesInvoices.status)["_"]["data"]));
+  if (filter?.from) conditions.push(gte(crmSalesInvoices.invoiceDate, filter.from));
+  if (filter?.to) conditions.push(lte(crmSalesInvoices.invoiceDate, filter.to));
+  if (filter?.overdue) {
+    conditions.push(
+      inArray(crmSalesInvoices.status, ["POSTED", "PARTIALLY_PAID"]),
+      isNotNull(crmSalesInvoices.dueDate),
+      lt(crmSalesInvoices.dueDate, new Date().toISOString())
+    );
+  }
+  const where = conditions.length > 0 ? and(...conditions) : undefined;
+
   const [rows, totalRow] = await Promise.all([
     db
       .select({
@@ -289,10 +305,11 @@ export async function getSalesInvoices(page: number) {
       .from(crmSalesInvoices)
       .innerJoin(crmCustomers, eq(crmCustomers.id, crmSalesInvoices.customerId))
       .leftJoin(crmOrders, eq(crmOrders.id, crmSalesInvoices.orderId))
+      .where(where)
       .orderBy(desc(crmSalesInvoices.invoiceDate), desc(crmSalesInvoices.invoiceNumber))
       .limit(INVOICE_PAGE_SIZE)
       .offset(offset),
-    db.select({ count: count() }).from(crmSalesInvoices),
+    db.select({ count: count() }).from(crmSalesInvoices).where(where),
   ]);
   return { invoices: rows, total: totalRow[0]?.count ?? 0, pageSize: INVOICE_PAGE_SIZE };
 }
@@ -370,8 +387,13 @@ export async function getOpenInvoicesForCustomer(customerId: string) {
 
 const RECEIPT_PAGE_SIZE = 50;
 
-export async function getReceipts(page: number) {
+export async function getReceipts(page: number, filter?: { from?: string; to?: string }) {
   const offset = (Math.max(1, page) - 1) * RECEIPT_PAGE_SIZE;
+  const conditions = [];
+  if (filter?.from) conditions.push(gte(crmReceipts.receiptDate, filter.from));
+  if (filter?.to) conditions.push(lte(crmReceipts.receiptDate, filter.to));
+  const where = conditions.length > 0 ? and(...conditions) : undefined;
+
   const [rows, totalRow] = await Promise.all([
     db
       .select({
@@ -388,10 +410,11 @@ export async function getReceipts(page: number) {
       .from(crmReceipts)
       .innerJoin(crmCustomers, eq(crmCustomers.id, crmReceipts.customerId))
       .innerJoin(crmLedgerAccounts, eq(crmLedgerAccounts.id, crmReceipts.depositAccountId))
+      .where(where)
       .orderBy(desc(crmReceipts.receiptDate), desc(crmReceipts.receiptNumber))
       .limit(RECEIPT_PAGE_SIZE)
       .offset(offset),
-    db.select({ count: count() }).from(crmReceipts),
+    db.select({ count: count() }).from(crmReceipts).where(where),
   ]);
   return { receipts: rows, total: totalRow[0]?.count ?? 0, pageSize: RECEIPT_PAGE_SIZE };
 }

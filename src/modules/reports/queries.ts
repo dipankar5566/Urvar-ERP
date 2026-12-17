@@ -7,21 +7,26 @@ import { and, count, desc, eq, gte, inArray, isNull, lte, sum } from "drizzle-or
 import { db } from "@/db";
 import { crmLeads, crmOrders, crmQuotations, crmQuotationItems, crmProducts, crmUsers, crmCustomers } from "@/db/crm-schema";
 import { users } from "@/db/schema";
+import { localDateISO } from "@/lib/dates";
+import { addDays, toInstantRange } from "@/modules/dashboard/period";
 
 export type ReportFilters = { from: string; to: string; state: string | null; repId: string | null };
 
-/** `from`/`to` are `YYYY-MM-DD` date-only strings off an `<input type="date">`.
- * Pinning them to the start/end of that UTC calendar day matches the
- * UTC-digit convention every `crm.*` timestamp column is written in (see
- * modules/sales/actions.ts and lib/reminder-cron.ts) — a bare
- * `new Date(dateOnly)` parses as midnight UTC, which would silently exclude
- * the whole "to" day from an inclusive range. */
+/** `from`/`to` are `YYYY-MM-DD` date-only strings off an `<input type="date">`
+ * (or a dashboard drill-down link). `toInstantRange()` — the same function
+ * the dashboard's own date-range filter uses — turns them into IST
+ * start/end-of-day instants, so a report's totals match the dashboard card
+ * that linked to it exactly. (Previously this pinned UTC calendar-day
+ * boundaries instead, which could be off by the IST offset from what the
+ * dashboard period actually covers.) */
 export function parseReportFilters(params: { from?: string; to?: string; state?: string; repId?: string }): ReportFilters {
-  const now = new Date();
-  const defaultFrom = new Date(now.getTime() - 30 * 86_400_000);
+  const today = localDateISO();
+  const from = params.from || addDays(today, -30);
+  const to = params.to || today;
+  const { start, end } = toInstantRange({ from, to });
   return {
-    from: params.from ? `${params.from}T00:00:00.000Z` : defaultFrom.toISOString(),
-    to: params.to ? `${params.to}T23:59:59.999Z` : now.toISOString(),
+    from: start.toISOString(),
+    to: end.toISOString(),
     state: params.state || null,
     repId: params.repId || null,
   };

@@ -362,6 +362,7 @@ export function SalesView(props: {
   notifications: Notification[];
   unreadCount: number;
   hasCrmIdentity: boolean;
+  initialTab?: string;
 }) {
   const router = useRouter();
   const [board, setBoard] = useState(props.board);
@@ -416,7 +417,7 @@ export function SalesView(props: {
         <NotificationBell notifications={props.notifications} unreadCount={props.unreadCount} />
       </div>
 
-      <Tabs defaultValue="pipeline">
+      <Tabs defaultValue={props.initialTab ?? "pipeline"}>
         <TabsList>
           <TabsTrigger value="pipeline">Pipeline</TabsTrigger>
           <TabsTrigger value="leads">Leads</TabsTrigger>
