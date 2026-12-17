@@ -222,14 +222,14 @@ export async function gstr1Report(fromDate: Date, toDate: Date, db: DbOrTx): Pro
   ];
 }
 
-/** Document serial range + cancelled count for the "docs" sheet, from `crm."DocumentSeries"` — the gapless, per-FY counter every invoice number already comes from. */
+/** Document serial range + cancelled count for the "docs" sheet, from `public.crm_document_series` (Phase 6 rename — migration 0011) — the gapless, per-FY counter every invoice number already comes from. */
 async function docsSheet(asOf: Date, db: DbOrTx): Promise<ExportRow[]> {
   const company = await requireCompany(db);
   const fy = financialYearOf(asOf, company.fyStartMonth);
   const result = await db.execute(sql`
-    SELECT prefix, padding, "nextNumber" AS "nextNumber"
-      FROM crm."DocumentSeries"
-     WHERE "companyId" = ${company.id} AND "documentType" = ${DOCUMENT_TYPES.SALES_INVOICE} AND "financialYear" = ${fy}
+    SELECT prefix, padding, next_number AS "nextNumber"
+      FROM public.crm_document_series
+     WHERE company_id = ${company.id} AND document_type = ${DOCUMENT_TYPES.SALES_INVOICE} AND financial_year = ${fy}
   `);
   const series = result.rows[0] as { prefix: string; padding: number; nextNumber: number } | undefined;
   if (!series || series.nextNumber <= 1) return [];

@@ -1,222 +1,225 @@
-// Read/write access to CRM's tables, which live in the `crm` Postgres schema
-// (unification roadmap Phase 2) and keep Prisma's quoted PascalCase table
-// names / camelCase columns — not this repo's snake_case convention — until
-// the Phase 6 rename (see AGENTS.md's standing rules). Prisma generates
-// cuid() ids and @updatedAt timestamps in the CRM app, not the database, so
-// any insert from ERP code must supply crypto.randomUUID() and set
-// updatedAt explicitly (see scripts/phase3a-*.mjs for the pattern already
-// used for crm."DocumentSeries").
+// Read/write access to the former CRM tables, now declared in `public` with
+// ERP's own snake_case convention and plain `text(col, { enum: [...] })`
+// columns instead of Prisma's quoted PascalCase names / native Postgres enum
+// types (unification roadmap Phase 6 — the rename migration this schema
+// matches is src/db/migrations/0011_phase6_crm_schema_rename.sql). Every
+// exported identifier (crmUsers, crmLeadSource, ...) and every TS property
+// name is unchanged from the pre-rename file on purpose, so none of this
+// file's 50+ consumers needed to change — only the underlying SQL table/
+// column name strings moved. `crmPaymentMethod` and friends are now plain
+// `as const` tuples, not Postgres enums, so `.enumValues` no longer exists on
+// them (see src/lib/accounting/transaction-reports.ts).
+//
+// NOT YET LIVE: this file matches what the database will look like AFTER
+// migration 0011 is actually applied, which depends on CRM being retired
+// first (see AGENTS.md's Phase 6 section and the migration file's header).
+// Swapping this file in without running 0011 against the same database
+// first will break every query here with "relation does not exist".
 //
 // Deliberately a separate file from schema.ts (which stays "all of ERP's own
 // tables, single file" per the repo map) — this one is the ported-CRM-tables
-// file and will keep growing release over release as later phases port more
-// of D:\urvar-crm\prisma\schema.prisma. Only tables ERP code actually reads
-// or writes are declared here; this is not a full mirror of CRM's schema.
-//
-// Non-functional until the crm schema actually exists (Phase 2 live
-// cutover) — queries against these tables throw "schema crm does not exist"
-// until then.
-import { pgSchema, text, integer, boolean, timestamp, numeric, jsonb, doublePrecision } from "drizzle-orm/pg-core";
+// file. Only tables ERP code actually reads or writes are declared here;
+// this is not a full mirror of CRM's original schema.
+import { pgTable, text, integer, boolean, timestamp, numeric, jsonb, doublePrecision } from "drizzle-orm/pg-core";
 
-export const crmSchema = pgSchema("crm");
 
-export const crmLeadSource = crmSchema.enum("LeadSource", [
+export const crmLeadSource = [
   "WEBSITE", "META_ADS", "GOOGLE_ADS", "TRADE_SHOW", "REFERRAL", "DISTRIBUTOR",
   "DIRECT_CALL", "WHATSAPP", "ORGANIC_SEARCH", "GOVERNMENT_TENDER", "OTHER",
-]);
-export const crmLeadStatus = crmSchema.enum("LeadStatus", [
+] as const;
+export const crmLeadStatus = [
   "NEW", "CONTACTED", "INTERESTED", "FOLLOW_UP", "QUOTATION_SENT", "NEGOTIATION", "WON", "LOST",
-]);
-export const crmCustomerType = crmSchema.enum("CustomerType", [
+] as const;
+export const crmCustomerType = [
   "B2C_FARMER", "B2B_RETAILER", "B2B_DEALER", "B2B_DISTRIBUTOR", "AGRI_INPUT_SHOP",
   "FPO_COOPERATIVE", "NGO", "GOVERNMENT", "CORPORATE_FARM", "PLANTATION",
-]);
-export const crmPipelineStage = crmSchema.enum("PipelineStage", [
+] as const;
+export const crmPipelineStage = [
   "NEW_LEAD", "FIRST_CONTACT", "REQUIREMENT_GATHERING", "PRODUCT_DISCUSSION", "SAMPLE_SENT",
   "QUOTATION_SENT", "NEGOTIATION", "ORDER_RECEIVED", "WON", "LOST",
-]);
-export const crmActivityType = crmSchema.enum("ActivityType", [
+] as const;
+export const crmActivityType = [
   "NOTE", "STATUS_CHANGE", "STAGE_CHANGE", "CALL_LOGGED", "FOLLOWUP_LOGGED", "FOLLOWUP_COMPLETED",
   "TASK_CREATED", "QUOTATION_CREATED", "QUOTATION_SENT", "LEAD_ASSIGNED", "LEAD_CONVERTED",
   "FILE_ATTACHED", "EMAIL_SENT", "WHATSAPP_SENT",
-]);
-export const crmTaskPriority = crmSchema.enum("TaskPriority", ["LOW", "MEDIUM", "HIGH"]);
-export const crmFollowUpStatus = crmSchema.enum("FollowUpStatus", ["PENDING", "COMPLETED", "RESCHEDULED", "CANCELLED"]);
-export const crmTaskStatus = crmSchema.enum("TaskStatus", ["OPEN", "IN_PROGRESS", "DONE", "CANCELLED"]);
-export const crmNotificationType = crmSchema.enum("NotificationType", [
+] as const;
+export const crmTaskPriority = ["LOW", "MEDIUM", "HIGH"] as const;
+export const crmFollowUpStatus = ["PENDING", "COMPLETED", "RESCHEDULED", "CANCELLED"] as const;
+export const crmTaskStatus = ["OPEN", "IN_PROGRESS", "DONE", "CANCELLED"] as const;
+export const crmNotificationType = [
   "FOLLOWUP_DUE", "LEAD_ASSIGNED", "QUOTATION_RESPONSE", "TASK_ASSIGNED", "TASK_DUE", "STAGE_CHANGE", "GENERAL",
-]);
-export const crmNotificationChannel = crmSchema.enum("NotificationChannel", ["IN_APP", "EMAIL", "WHATSAPP"]);
-export const crmDealerTier = crmSchema.enum("DealerTier", ["GOLD", "SILVER", "BRONZE"]);
-export const crmProductCategory = crmSchema.enum("ProductCategory", [
+] as const;
+export const crmNotificationChannel = ["IN_APP", "EMAIL", "WHATSAPP"] as const;
+export const crmDealerTier = ["GOLD", "SILVER", "BRONZE"] as const;
+export const crmProductCategory = [
   "VERMICOMPOST", "PROM", "HUMIC_ACID", "ORGANIC_FERTILIZER", "MICRONUTRIENT",
   "SOIL_CONDITIONER", "BIO_FERTILIZER", "CROP_NUTRITION",
-]);
-export const crmQuotationStatus = crmSchema.enum("QuotationStatus", ["DRAFT", "SENT", "ACCEPTED", "REJECTED", "EXPIRED"]);
-export const crmOrderStatus = crmSchema.enum("OrderStatus", ["CONFIRMED", "DELIVERED", "CANCELLED"]);
-export const crmPaymentStatus = crmSchema.enum("PaymentStatus", ["PENDING", "PARTIAL", "PAID"]);
+] as const;
+export const crmQuotationStatus = ["DRAFT", "SENT", "ACCEPTED", "REJECTED", "EXPIRED"] as const;
+export const crmOrderStatus = ["CONFIRMED", "DELIVERED", "CANCELLED"] as const;
+export const crmPaymentStatus = ["PENDING", "PARTIAL", "PAID"] as const;
 
 // Minimal projection of crm."User" — just enough to show/attribute a name.
 // ERP's own `users.crm_user_id` (Phase 3a) is how an ERP login maps to a row
 // here; this table itself is still owned by CRM, not merged into ERP users.
-export const crmUsers = crmSchema.table("User", {
+export const crmUsers = pgTable("crm_users", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   email: text("email").notNull(),
 });
 
-export const crmCustomers = crmSchema.table("Customer", {
+export const crmCustomers = pgTable("crm_customers", {
   id: text("id").primaryKey(),
-  customerNumber: text("customerNumber").notNull(),
+  customerNumber: text("customer_number").notNull(),
   name: text("name").notNull(),
-  companyName: text("companyName"),
-  contactPerson: text("contactPerson"),
-  customerType: crmCustomerType("customerType").notNull(),
+  companyName: text("company_name"),
+  contactPerson: text("contact_person"),
+  customerType: text("customer_type", { enum: crmCustomerType }).notNull(),
   phone: text("phone").notNull(),
   whatsapp: text("whatsapp"),
-  altPhone: text("altPhone"),
+  altPhone: text("alt_phone"),
   email: text("email"),
   state: text("state").notNull(),
   district: text("district").notNull(),
   pincode: text("pincode"),
   address: text("address"),
-  gstNumber: text("gstNumber"),
-  panNumber: text("panNumber"),
-  creditLimit: numeric("creditLimit", { precision: 12, scale: 2 }),
-  outstandingAmount: numeric("outstandingAmount", { precision: 12, scale: 2 }).notNull(),
-  annualPurchase: numeric("annualPurchase", { precision: 12, scale: 2 }),
-  dealerTier: crmDealerTier("dealerTier"),
-  territoryAssigned: text("territoryAssigned"),
-  annualTargetValue: numeric("annualTargetValue", { precision: 12, scale: 2 }),
-  assignedToId: text("assignedToId"),
-  sourceLeadId: text("sourceLeadId"),
-  isActive: boolean("isActive").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  gstNumber: text("gst_number"),
+  panNumber: text("pan_number"),
+  creditLimit: numeric("credit_limit", { precision: 12, scale: 2 }),
+  outstandingAmount: numeric("outstanding_amount", { precision: 12, scale: 2 }).notNull(),
+  annualPurchase: numeric("annual_purchase", { precision: 12, scale: 2 }),
+  dealerTier: text("dealer_tier", { enum: crmDealerTier }),
+  territoryAssigned: text("territory_assigned"),
+  annualTargetValue: numeric("annual_target_value", { precision: 12, scale: 2 }),
+  assignedToId: text("assigned_to_id"),
+  sourceLeadId: text("source_lead_id"),
+  isActive: boolean("is_active").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
   latitude: doublePrecision("latitude"),
   longitude: doublePrecision("longitude"),
-  deletedAt: timestamp("deletedAt", { mode: "string" }),
+  deletedAt: timestamp("deleted_at", { mode: "string" }),
   // Phase 5 — a rep's explicit language choice, read by the voice agent's
   // TTS language resolution ahead of the state-based guess. Confirmed live
   // via information_schema introspection, 2026-12-17.
-  preferredLanguage: text("preferredLanguage"),
+  preferredLanguage: text("preferred_language"),
 });
 
-export const crmLeads = crmSchema.table("Lead", {
+export const crmLeads = pgTable("crm_leads", {
   id: text("id").primaryKey(),
-  leadNumber: text("leadNumber").notNull(),
+  leadNumber: text("lead_number").notNull(),
   name: text("name").notNull(),
-  companyName: text("companyName"),
-  contactPerson: text("contactPerson"),
+  companyName: text("company_name"),
+  contactPerson: text("contact_person"),
   phone: text("phone").notNull(),
   whatsapp: text("whatsapp"),
-  altPhone: text("altPhone"),
+  altPhone: text("alt_phone"),
   email: text("email"),
   state: text("state").notNull(),
   district: text("district").notNull(),
   pincode: text("pincode"),
   address: text("address"),
-  source: crmLeadSource("source").notNull(),
-  status: crmLeadStatus("status").notNull(),
-  customerType: crmCustomerType("customerType").notNull(),
-  interestedProducts: text("interestedProducts"),
-  expectedQuantity: text("expectedQuantity"),
-  expectedMonthlyValue: numeric("expectedMonthlyValue", { precision: 12, scale: 2 }),
-  estimatedValue: numeric("estimatedValue", { precision: 12, scale: 2 }),
-  cropInterest: text("cropInterest"),
-  isGovernmentTender: boolean("isGovernmentTender").notNull(),
+  source: text("source", { enum: crmLeadSource }).notNull(),
+  status: text("status", { enum: crmLeadStatus }).notNull(),
+  customerType: text("customer_type", { enum: crmCustomerType }).notNull(),
+  interestedProducts: text("interested_products"),
+  expectedQuantity: text("expected_quantity"),
+  expectedMonthlyValue: numeric("expected_monthly_value", { precision: 12, scale: 2 }),
+  estimatedValue: numeric("estimated_value", { precision: 12, scale: 2 }),
+  cropInterest: text("crop_interest"),
+  isGovernmentTender: boolean("is_government_tender").notNull(),
   remarks: text("remarks"),
-  lostReason: text("lostReason"),
-  doNotCall: boolean("doNotCall").notNull(),
-  doNotCallReason: text("doNotCallReason"),
-  assignedToId: text("assignedToId"),
-  convertedAt: timestamp("convertedAt", { mode: "string" }),
-  deletedAt: timestamp("deletedAt", { mode: "string" }),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  lostReason: text("lost_reason"),
+  doNotCall: boolean("do_not_call").notNull(),
+  doNotCallReason: text("do_not_call_reason"),
+  assignedToId: text("assigned_to_id"),
+  convertedAt: timestamp("converted_at", { mode: "string" }),
+  deletedAt: timestamp("deleted_at", { mode: "string" }),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
   // Phase 5 — see crmCustomers.preferredLanguage above; same rep-set,
   // never-AI-overwritten field, confirmed live the same way.
-  preferredLanguage: text("preferredLanguage"),
+  preferredLanguage: text("preferred_language"),
 });
 
-export const crmPipelines = crmSchema.table("Pipeline", {
+export const crmPipelines = pgTable("crm_pipelines", {
   id: text("id").primaryKey(),
-  leadId: text("leadId").notNull().unique(),
-  stage: crmPipelineStage("stage").notNull(),
-  enteredStageAt: timestamp("enteredStageAt", { mode: "string" }).notNull(),
-  expectedCloseDate: timestamp("expectedCloseDate", { mode: "string" }),
+  leadId: text("lead_id").notNull().unique(),
+  stage: text("stage", { enum: crmPipelineStage }).notNull(),
+  enteredStageAt: timestamp("entered_stage_at", { mode: "string" }).notNull(),
+  expectedCloseDate: timestamp("expected_close_date", { mode: "string" }),
   probability: integer("probability"),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
-export const crmPipelineStageHistory = crmSchema.table("PipelineStageHistory", {
+export const crmPipelineStageHistory = pgTable("crm_pipeline_stage_history", {
   id: text("id").primaryKey(),
-  pipelineId: text("pipelineId").notNull(),
-  fromStage: crmPipelineStage("fromStage"),
-  toStage: crmPipelineStage("toStage").notNull(),
-  movedById: text("movedById").notNull(),
-  movedAt: timestamp("movedAt", { mode: "string" }).notNull(),
+  pipelineId: text("pipeline_id").notNull(),
+  fromStage: text("from_stage", { enum: crmPipelineStage }),
+  toStage: text("to_stage", { enum: crmPipelineStage }).notNull(),
+  movedById: text("moved_by_id").notNull(),
+  movedAt: timestamp("moved_at", { mode: "string" }).notNull(),
 });
 
-export const crmLeadActivities = crmSchema.table("LeadActivity", {
+export const crmLeadActivities = pgTable("crm_lead_activities", {
   id: text("id").primaryKey(),
-  leadId: text("leadId").notNull(),
-  type: crmActivityType("type").notNull(),
+  leadId: text("lead_id").notNull(),
+  type: text("type", { enum: crmActivityType }).notNull(),
   description: text("description").notNull(),
   metadata: jsonb("metadata"),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
-export const crmFollowUps = crmSchema.table("FollowUp", {
+export const crmFollowUps = pgTable("crm_follow_ups", {
   id: text("id").primaryKey(),
-  leadId: text("leadId"),
-  customerId: text("customerId"),
-  assignedToId: text("assignedToId").notNull(),
-  dueAt: timestamp("dueAt", { mode: "string" }).notNull(),
-  priority: crmTaskPriority("priority").notNull(),
-  status: crmFollowUpStatus("status").notNull(),
+  leadId: text("lead_id"),
+  customerId: text("customer_id"),
+  assignedToId: text("assigned_to_id").notNull(),
+  dueAt: timestamp("due_at", { mode: "string" }).notNull(),
+  priority: text("priority", { enum: crmTaskPriority }).notNull(),
+  status: text("status", { enum: crmFollowUpStatus }).notNull(),
   notes: text("notes"),
-  completedAt: timestamp("completedAt", { mode: "string" }),
+  completedAt: timestamp("completed_at", { mode: "string" }),
   // Fire-once guard for the Phase 3e reminder cron (reminder-cron.ts) —
   // confirmed already present on the live crm."FollowUp" table (CRM's own
   // reminder-cron already relies on it), just not previously declared here
   // since nothing in ERP read/wrote it before this release.
-  reminderSentAt: timestamp("reminderSentAt", { mode: "string" }),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  reminderSentAt: timestamp("reminder_sent_at", { mode: "string" }),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
-export const crmTasks = crmSchema.table("Task", {
+export const crmTasks = pgTable("crm_tasks", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
   description: text("description"),
-  assignedToId: text("assignedToId").notNull(),
-  assignedById: text("assignedById").notNull(),
-  relatedLeadId: text("relatedLeadId"),
-  relatedCustomerId: text("relatedCustomerId"),
-  dueAt: timestamp("dueAt", { mode: "string" }),
-  priority: crmTaskPriority("priority").notNull(),
-  status: crmTaskStatus("status").notNull(),
-  completedAt: timestamp("completedAt", { mode: "string" }),
+  assignedToId: text("assigned_to_id").notNull(),
+  assignedById: text("assigned_by_id").notNull(),
+  relatedLeadId: text("related_lead_id"),
+  relatedCustomerId: text("related_customer_id"),
+  dueAt: timestamp("due_at", { mode: "string" }),
+  priority: text("priority", { enum: crmTaskPriority }).notNull(),
+  status: text("status", { enum: crmTaskStatus }).notNull(),
+  completedAt: timestamp("completed_at", { mode: "string" }),
   // Same fire-once guard as crmFollowUps.reminderSentAt above.
-  reminderSentAt: timestamp("reminderSentAt", { mode: "string" }),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  reminderSentAt: timestamp("reminder_sent_at", { mode: "string" }),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
-export const crmNotifications = crmSchema.table("Notification", {
+export const crmNotifications = pgTable("crm_notifications", {
   id: text("id").primaryKey(),
-  userId: text("userId").notNull(),
-  type: crmNotificationType("type").notNull(),
-  channel: crmNotificationChannel("channel").notNull(),
+  userId: text("user_id").notNull(),
+  type: text("type", { enum: crmNotificationType }).notNull(),
+  channel: text("channel", { enum: crmNotificationChannel }).notNull(),
   title: text("title").notNull(),
   body: text("body"),
-  relatedLeadId: text("relatedLeadId"),
-  relatedCustomerId: text("relatedCustomerId"),
-  isRead: boolean("isRead").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  relatedLeadId: text("related_lead_id"),
+  relatedCustomerId: text("related_customer_id"),
+  isRead: boolean("is_read").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // Minimal projection of crm."Product" — CRM's SKU-level catalog (price/GST/
@@ -240,201 +243,201 @@ export const crmNotifications = crmSchema.table("Notification", {
 // orchestrating session/user instead. The scratch test clone needed the
 // same ALTER applied by hand so tests reflect the schema this file (and
 // production-handoff.ts) already assume.
-export const crmProducts = crmSchema.table("Product", {
+export const crmProducts = pgTable("crm_products", {
   id: text("id").primaryKey(),
   sku: text("sku").notNull(),
   name: text("name").notNull(),
-  category: crmProductCategory("category").notNull(),
+  category: text("category", { enum: crmProductCategory }).notNull(),
   // Phase 4b: invoicing.ts's prepareLine() needs this to resolve a verified
   // TaxRate. Nullable on the live row — a product without one cannot be
   // invoiced until an accountant fills it in (see tax.ts's refusal-to-guess
   // rule), not defaulted here.
-  hsnCode: text("hsnCode"),
+  hsnCode: text("hsn_code"),
   unit: text("unit").notNull(),
   mrp: numeric("mrp", { precision: 12, scale: 2 }).notNull(),
-  dealerPrice: numeric("dealerPrice", { precision: 12, scale: 2 }),
-  distributorPrice: numeric("distributorPrice", { precision: 12, scale: 2 }),
-  gstPercent: numeric("gstPercent", { precision: 5, scale: 2 }).notNull(),
-  isActive: boolean("isActive").notNull(),
+  dealerPrice: numeric("dealer_price", { precision: 12, scale: 2 }),
+  distributorPrice: numeric("distributor_price", { precision: 12, scale: 2 }),
+  gstPercent: numeric("gst_percent", { precision: 5, scale: 2 }).notNull(),
+  isActive: boolean("is_active").notNull(),
   description: text("description"),
-  packSize: text("packSize"),
+  packSize: text("pack_size"),
   // Phase 5 — agronomy facts the AI voice agent needs to hold a real
   // conversation with a farmer. All nullable, all authored by Urvar's own
   // agronomist; an unfilled field makes the agent say it will confirm and
   // call back rather than invent a dosage. Confirmed already live via
   // information_schema introspection, 2026-12-17.
-  targetCrops: text("targetCrops"),
-  problemSolved: text("problemSolved"),
+  targetCrops: text("target_crops"),
+  problemSolved: text("problem_solved"),
   dosage: text("dosage"),
-  applicationMethod: text("applicationMethod"),
-  nutrientContent: text("nutrientContent"),
+  applicationMethod: text("application_method"),
+  nutrientContent: text("nutrient_content"),
   benefits: text("benefits"),
-  objectionNotes: text("objectionNotes"),
+  objectionNotes: text("objection_notes"),
   availability: text("availability"),
   // Phase 3a (scripts/phase3a-link-products.mjs): nullable FK to this
   // SKU's ERP public.products row (one ERP product -> many CRM SKUs). Null
   // for any CRM SKU not yet mapped by hand.
-  productId: integer("productId"),
+  productId: integer("product_id"),
   // Prisma's @updatedAt — set in the app, not the database (no DB default),
   // same two-id-space-style caveat as everywhere else in this file: any
   // insert from ERP code must supply it explicitly. createdAt does have a
   // DB default (CURRENT_TIMESTAMP) but is declared too, for the same reason
   // every other table here declares both explicitly.
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
-export const crmQuotations = crmSchema.table("Quotation", {
+export const crmQuotations = pgTable("crm_quotations", {
   id: text("id").primaryKey(),
-  quotationNumber: text("quotationNumber").notNull(),
-  leadId: text("leadId"),
-  customerId: text("customerId"),
-  createdById: text("createdById").notNull(),
-  status: crmQuotationStatus("status").notNull(),
-  validUntil: timestamp("validUntil", { mode: "string" }),
+  quotationNumber: text("quotation_number").notNull(),
+  leadId: text("lead_id"),
+  customerId: text("customer_id"),
+  createdById: text("created_by_id").notNull(),
+  status: text("status", { enum: crmQuotationStatus }).notNull(),
+  validUntil: timestamp("valid_until", { mode: "string" }),
   subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
-  discountPercent: numeric("discountPercent", { precision: 5, scale: 2 }).notNull(),
-  discountAmount: numeric("discountAmount", { precision: 14, scale: 2 }).notNull(),
-  freightAmount: numeric("freightAmount", { precision: 12, scale: 2 }).notNull(),
-  taxAmount: numeric("taxAmount", { precision: 14, scale: 2 }).notNull(),
-  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
-  termsAndConditions: text("termsAndConditions"),
+  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).notNull(),
+  discountAmount: numeric("discount_amount", { precision: 14, scale: 2 }).notNull(),
+  freightAmount: numeric("freight_amount", { precision: 12, scale: 2 }).notNull(),
+  taxAmount: numeric("tax_amount", { precision: 14, scale: 2 }).notNull(),
+  totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull(),
+  termsAndConditions: text("terms_and_conditions"),
   notes: text("notes"),
-  sentAt: timestamp("sentAt", { mode: "string" }),
-  respondedAt: timestamp("respondedAt", { mode: "string" }),
+  sentAt: timestamp("sent_at", { mode: "string" }),
+  respondedAt: timestamp("responded_at", { mode: "string" }),
   // Phase 6 of CRM's own sales-funnel roadmap: an unguessable bearer token
   // minted when a quotation first moves to SENT, letting the customer
   // accept it via an emailed link (/api/quotations/accept/[token]) with no
   // session. Nullable because DRAFT quotations have none yet.
-  acceptToken: text("acceptToken"),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  acceptToken: text("accept_token"),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
-export const crmQuotationItems = crmSchema.table("QuotationItem", {
+export const crmQuotationItems = pgTable("crm_quotation_items", {
   id: text("id").primaryKey(),
-  quotationId: text("quotationId").notNull(),
-  productId: text("productId").notNull(),
+  quotationId: text("quotation_id").notNull(),
+  productId: text("product_id").notNull(),
   description: text("description"),
   quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
-  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
-  discountPercent: numeric("discountPercent", { precision: 5, scale: 2 }).notNull(),
-  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
+  unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
+  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).notNull(),
+  lineTotal: numeric("line_total", { precision: 14, scale: 2 }).notNull(),
 });
 
-export const crmOrders = crmSchema.table("Order", {
+export const crmOrders = pgTable("crm_orders", {
   id: text("id").primaryKey(),
-  orderNumber: text("orderNumber").notNull(),
-  quotationId: text("quotationId"),
-  customerId: text("customerId").notNull(),
-  leadId: text("leadId"),
-  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
-  status: crmOrderStatus("status").notNull(),
-  paymentStatus: crmPaymentStatus("paymentStatus").notNull(),
+  orderNumber: text("order_number").notNull(),
+  quotationId: text("quotation_id"),
+  customerId: text("customer_id").notNull(),
+  leadId: text("lead_id"),
+  totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull(),
+  status: text("status", { enum: crmOrderStatus }).notNull(),
+  paymentStatus: text("payment_status", { enum: crmPaymentStatus }).notNull(),
   state: text("state").notNull(),
   district: text("district").notNull(),
-  orderedAt: timestamp("orderedAt", { mode: "string" }).notNull(),
-  deliveredAt: timestamp("deliveredAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  orderedAt: timestamp("ordered_at", { mode: "string" }).notNull(),
+  deliveredAt: timestamp("delivered_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
-export const crmOrderItems = crmSchema.table("OrderItem", {
+export const crmOrderItems = pgTable("crm_order_items", {
   id: text("id").primaryKey(),
-  orderId: text("orderId").notNull(),
-  productId: text("productId"),
+  orderId: text("order_id").notNull(),
+  productId: text("product_id"),
   description: text("description").notNull(),
   quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
-  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
-  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
-  quantityInvoiced: numeric("quantityInvoiced", { precision: 12, scale: 2 }).notNull(),
-  lineNumber: integer("lineNumber").notNull(),
+  unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
+  lineTotal: numeric("line_total", { precision: 14, scale: 2 }).notNull(),
+  quantityInvoiced: numeric("quantity_invoiced", { precision: 12, scale: 2 }).notNull(),
+  lineNumber: integer("line_number").notNull(),
 });
 
 // Phase 3d. Photos would attach via crm."File" (relatedFieldVisitId, now
 // declared below as crmFiles) but no upload UI writes that relation yet —
 // this increment is GPS check-in/out only, no photos.
-export const crmFieldVisits = crmSchema.table("FieldVisit", {
+export const crmFieldVisits = pgTable("crm_field_visits", {
   id: text("id").primaryKey(),
-  leadId: text("leadId"),
-  customerId: text("customerId"),
-  userId: text("userId").notNull(),
-  checkInAt: timestamp("checkInAt", { mode: "string" }).notNull(),
-  checkInLat: doublePrecision("checkInLat").notNull(),
-  checkInLng: doublePrecision("checkInLng").notNull(),
-  checkInAccuracy: doublePrecision("checkInAccuracy"),
-  checkOutAt: timestamp("checkOutAt", { mode: "string" }),
-  checkOutLat: doublePrecision("checkOutLat"),
-  checkOutLng: doublePrecision("checkOutLng"),
-  checkOutAccuracy: doublePrecision("checkOutAccuracy"),
+  leadId: text("lead_id"),
+  customerId: text("customer_id"),
+  userId: text("user_id").notNull(),
+  checkInAt: timestamp("check_in_at", { mode: "string" }).notNull(),
+  checkInLat: doublePrecision("check_in_lat").notNull(),
+  checkInLng: doublePrecision("check_in_lng").notNull(),
+  checkInAccuracy: doublePrecision("check_in_accuracy"),
+  checkOutAt: timestamp("check_out_at", { mode: "string" }),
+  checkOutLat: doublePrecision("check_out_lat"),
+  checkOutLng: doublePrecision("check_out_lng"),
+  checkOutAccuracy: doublePrecision("check_out_accuracy"),
   notes: text("notes"),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
-export const crmCallDirection = crmSchema.enum("CallDirection", ["INBOUND", "OUTBOUND"]);
-export const crmCallOutcome = crmSchema.enum("CallOutcome", [
+export const crmCallDirection = ["INBOUND", "OUTBOUND"] as const;
+export const crmCallOutcome = [
   "CONNECTED", "NOT_REACHABLE", "BUSY", "INTERESTED", "FOLLOW_UP_REQUIRED",
   "QUOTATION_REQUESTED", "CONVERTED", "WRONG_NUMBER", "TRANSFERRED_TO_HUMAN",
-]);
-export const crmCallProvider = crmSchema.enum("CallProvider", ["MANUAL", "TWILIO", "PLIVO"]);
-export const crmMessagePurpose = crmSchema.enum("MessagePurpose", ["QUOTATION_SENT", "FOLLOWUP_REMINDER", "GENERAL"]);
-export const crmMessageDeliveryStatus = crmSchema.enum("MessageDeliveryStatus", ["QUEUED", "SENT", "DELIVERED", "FAILED"]);
+] as const;
+export const crmCallProvider = ["MANUAL", "TWILIO", "PLIVO"] as const;
+export const crmMessagePurpose = ["QUOTATION_SENT", "FOLLOWUP_REMINDER", "GENERAL"] as const;
+export const crmMessageDeliveryStatus = ["QUEUED", "SENT", "DELIVERED", "FAILED"] as const;
 // Phase 5 (voice agent port) — confirmed already live on crm."Call" via
 // information_schema introspection, 2026-12-17 (66 real rows; CRM's own
 // voice agent has been writing these columns in production all along).
-export const crmCallMode = crmSchema.enum("CallMode", ["HUMAN", "AI_ASSISTED", "AI_AUTONOMOUS"]);
-export const crmCallSentiment = crmSchema.enum("CallSentiment", ["POSITIVE", "NEUTRAL", "NEGATIVE", "ESCALATED"]);
+export const crmCallMode = ["HUMAN", "AI_ASSISTED", "AI_AUTONOMOUS"] as const;
+export const crmCallSentiment = ["POSITIVE", "NEUTRAL", "NEGATIVE", "ESCALATED"] as const;
 
-export const crmCalls = crmSchema.table("Call", {
+export const crmCalls = pgTable("crm_calls", {
   id: text("id").primaryKey(),
-  leadId: text("leadId"),
-  customerId: text("customerId"),
-  userId: text("userId"),
-  direction: crmCallDirection("direction").notNull(),
-  outcome: crmCallOutcome("outcome"),
-  durationSeconds: integer("durationSeconds"),
+  leadId: text("lead_id"),
+  customerId: text("customer_id"),
+  userId: text("user_id"),
+  direction: text("direction", { enum: crmCallDirection }).notNull(),
+  outcome: text("outcome", { enum: crmCallOutcome }),
+  durationSeconds: integer("duration_seconds"),
   notes: text("notes"),
-  calledAt: timestamp("calledAt", { mode: "string" }).notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  provider: crmCallProvider("provider").notNull(),
-  providerCallSid: text("providerCallSid"),
-  providerStatus: text("providerStatus"),
-  recordingUrl: text("recordingUrl"),
-  recordingSid: text("recordingSid"),
-  fromNumber: text("fromNumber"),
-  toNumber: text("toNumber"),
+  calledAt: timestamp("called_at", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  provider: text("provider", { enum: crmCallProvider }).notNull(),
+  providerCallSid: text("provider_call_sid"),
+  providerStatus: text("provider_status"),
+  recordingUrl: text("recording_url"),
+  recordingSid: text("recording_sid"),
+  fromNumber: text("from_number"),
+  toNumber: text("to_number"),
   // AI Voice Agent fields (Phase 5) — supplementary to the human-picked
   // outcome/notes above, never overwritten by them. A human-logged call
   // (Phase 3d) just leaves all of these null.
-  callMode: crmCallMode("callMode").notNull().default("HUMAN"),
+  callMode: text("call_mode", { enum: crmCallMode }).notNull().default("HUMAN"),
   transcript: jsonb("transcript"),
-  aiStructured: jsonb("aiStructured"),
-  aiMetrics: jsonb("aiMetrics"),
-  aiSummary: text("aiSummary"),
-  aiSentiment: crmCallSentiment("aiSentiment"),
-  aiIntentTags: text("aiIntentTags").array().notNull().default([]),
-  aiAgentVersion: text("aiAgentVersion"),
-  transferredToUserId: text("transferredToUserId"),
-  followUpId: text("followUpId"),
+  aiStructured: jsonb("ai_structured"),
+  aiMetrics: jsonb("ai_metrics"),
+  aiSummary: text("ai_summary"),
+  aiSentiment: text("ai_sentiment", { enum: crmCallSentiment }),
+  aiIntentTags: text("ai_intent_tags").array().notNull().default([]),
+  aiAgentVersion: text("ai_agent_version"),
+  transferredToUserId: text("transferred_to_user_id"),
+  followUpId: text("follow_up_id"),
 });
 
-export const crmMessageLogs = crmSchema.table("MessageLog", {
+export const crmMessageLogs = pgTable("crm_message_logs", {
   id: text("id").primaryKey(),
-  leadId: text("leadId"),
-  customerId: text("customerId"),
-  quotationId: text("quotationId"),
-  sentById: text("sentById"),
-  channel: crmNotificationChannel("channel").notNull(),
-  purpose: crmMessagePurpose("purpose").notNull(),
+  leadId: text("lead_id"),
+  customerId: text("customer_id"),
+  quotationId: text("quotation_id"),
+  sentById: text("sent_by_id"),
+  channel: text("channel", { enum: crmNotificationChannel }).notNull(),
+  purpose: text("purpose", { enum: crmMessagePurpose }).notNull(),
   recipient: text("recipient").notNull(),
   subject: text("subject"),
-  status: crmMessageDeliveryStatus("status").notNull(),
-  providerMessageId: text("providerMessageId"),
-  errorMessage: text("errorMessage"),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  deliveredAt: timestamp("deliveredAt", { mode: "string" }),
+  status: text("status", { enum: crmMessageDeliveryStatus }).notNull(),
+  providerMessageId: text("provider_message_id"),
+  errorMessage: text("error_message"),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  deliveredAt: timestamp("delivered_at", { mode: "string" }),
 });
 
 // Phase 3d. CRM's shared upload store — confirmed against the live DB
@@ -446,23 +449,23 @@ export const crmMessageLogs = crmSchema.table("MessageLog", {
 // has NOT NULL-compatible nullable columns for them, but no ERP code sets
 // them — a File row this app writes always has every related*Id null
 // except relatedLeadId.
-export const crmFileCategory = crmSchema.enum("FileCategory", ["QUOTATION_PDF", "ATTACHMENT", "FIELD_VISIT_PHOTO"]);
+export const crmFileCategory = ["QUOTATION_PDF", "ATTACHMENT", "FIELD_VISIT_PHOTO"] as const;
 
-export const crmFiles = crmSchema.table("File", {
+export const crmFiles = pgTable("crm_files", {
   id: text("id").primaryKey(),
-  fileName: text("fileName").notNull(),
-  filePath: text("filePath").notNull(),
-  mimeType: text("mimeType").notNull(),
-  sizeBytes: integer("sizeBytes").notNull(),
-  category: crmFileCategory("category").notNull(),
-  relatedLeadId: text("relatedLeadId"),
-  relatedCustomerId: text("relatedCustomerId"),
-  relatedQuotationId: text("relatedQuotationId"),
-  relatedPurchaseInvoiceId: text("relatedPurchaseInvoiceId"),
-  relatedFieldVisitId: text("relatedFieldVisitId"),
-  relatedExpenseId: text("relatedExpenseId"),
-  uploadedById: text("uploadedById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  fileName: text("file_name").notNull(),
+  filePath: text("file_path").notNull(),
+  mimeType: text("mime_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  category: text("category", { enum: crmFileCategory }).notNull(),
+  relatedLeadId: text("related_lead_id"),
+  relatedCustomerId: text("related_customer_id"),
+  relatedQuotationId: text("related_quotation_id"),
+  relatedPurchaseInvoiceId: text("related_purchase_invoice_id"),
+  relatedFieldVisitId: text("related_field_visit_id"),
+  relatedExpenseId: text("related_expense_id"),
+  uploadedById: text("uploaded_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // ============================================================
@@ -478,146 +481,146 @@ export const crmFiles = crmSchema.table("File", {
 // not its owner.
 // ============================================================
 
-export const crmLedgerAccountType = crmSchema.enum("LedgerAccountType", ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"]);
-export const crmNormalBalance = crmSchema.enum("NormalBalance", ["DEBIT", "CREDIT"]);
-export const crmFinancialPeriodStatus = crmSchema.enum("FinancialPeriodStatus", ["OPEN", "CLOSED", "LOCKED"]);
-export const crmJournalEntryStatus = crmSchema.enum("JournalEntryStatus", ["DRAFT", "POSTED", "REVERSED"]);
+export const crmLedgerAccountType = ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"] as const;
+export const crmNormalBalance = ["DEBIT", "CREDIT"] as const;
+export const crmFinancialPeriodStatus = ["OPEN", "CLOSED", "LOCKED"] as const;
+export const crmJournalEntryStatus = ["DRAFT", "POSTED", "REVERSED"] as const;
 // Every value the live enum actually has, not just the ones Phase 4a posts
 // (MANUAL/OPENING_BALANCE/REVERSAL so far) — later phases' sourceType
 // values must not need a migration to this type.
-export const crmJournalSourceType = crmSchema.enum("JournalSourceType", [
+export const crmJournalSourceType = [
   "MANUAL", "SALES_INVOICE", "RECEIPT", "CREDIT_NOTE", "DEBIT_NOTE", "SUPPLIER_BILL", "SUPPLIER_PAYMENT",
   "EXPENSE", "STOCK_MOVEMENT", "OPENING_BALANCE", "REVERSAL", "CASH_BANK_TRANSFER", "LOAN", "LOAN_REPAYMENT",
   "FIXED_ASSET", "DEPRECIATION", "ASSET_DISPOSAL", "CHEQUE_TRANSFER", "LOAN_TRANSACTION", "OTHER_INCOME",
-]);
-export const crmPartyType = crmSchema.enum("PartyType", ["CUSTOMER", "SUPPLIER"]);
-export const crmTaxTreatment = crmSchema.enum("TaxTreatment", ["TAXABLE", "NIL_RATED", "EXEMPT", "ZERO_RATED", "NON_GST"]);
+] as const;
+export const crmPartyType = ["CUSTOMER", "SUPPLIER"] as const;
+export const crmTaxTreatment = ["TAXABLE", "NIL_RATED", "EXEMPT", "ZERO_RATED", "NON_GST"] as const;
 
 // Single-entity by design — ERP's own requireCompany() (lib/accounting/company.ts)
 // returns the one active row and throws rather than returning null.
-export const crmCompany = crmSchema.table("Company", {
+export const crmCompany = pgTable("crm_company", {
   id: text("id").primaryKey(),
-  legalName: text("legalName").notNull(),
-  tradeName: text("tradeName"),
+  legalName: text("legal_name").notNull(),
+  tradeName: text("trade_name"),
   gstin: text("gstin"),
   pan: text("pan"),
-  addressLine1: text("addressLine1"),
-  addressLine2: text("addressLine2"),
+  addressLine1: text("address_line1"),
+  addressLine2: text("address_line2"),
   city: text("city"),
   state: text("state").notNull(),
-  stateCode: text("stateCode"),
+  stateCode: text("state_code"),
   pincode: text("pincode"),
   phone: text("phone"),
   email: text("email"),
-  bankName: text("bankName"),
-  bankAccountNo: text("bankAccountNo"),
-  bankIfsc: text("bankIfsc"),
-  bankBranch: text("bankBranch"),
-  fyStartMonth: integer("fyStartMonth").notNull(),
-  isActive: boolean("isActive").notNull(),
-  tdsCaptureEnabled: boolean("tdsCaptureEnabled").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  bankName: text("bank_name"),
+  bankAccountNo: text("bank_account_no"),
+  bankIfsc: text("bank_ifsc"),
+  bankBranch: text("bank_branch"),
+  fyStartMonth: integer("fy_start_month").notNull(),
+  isActive: boolean("is_active").notNull(),
+  tdsCaptureEnabled: boolean("tds_capture_enabled").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // A node in the chart of accounts. Only leaf accounts (isPostable) may carry
 // postings — a parent exists to group/subtotal its children.
-export const crmLedgerAccounts = crmSchema.table("LedgerAccount", {
+export const crmLedgerAccounts = pgTable("crm_ledger_accounts", {
   id: text("id").primaryKey(),
   code: text("code").notNull(),
   name: text("name").notNull(),
-  type: crmLedgerAccountType("type").notNull(),
-  normalBalance: crmNormalBalance("normalBalance").notNull(),
-  parentId: text("parentId"),
-  isPostable: boolean("isPostable").notNull(),
-  isSystem: boolean("isSystem").notNull(),
-  isActive: boolean("isActive").notNull(),
+  type: text("type", { enum: crmLedgerAccountType }).notNull(),
+  normalBalance: text("normal_balance", { enum: crmNormalBalance }).notNull(),
+  parentId: text("parent_id"),
+  isPostable: boolean("is_postable").notNull(),
+  isSystem: boolean("is_system").notNull(),
+  isActive: boolean("is_active").notNull(),
   description: text("description"),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // One month of one financial year (1 April - 31 March). A closed period
 // refuses new postings (enforced in posting.ts); a locked one can never be
 // reopened.
-export const crmFinancialPeriods = crmSchema.table("FinancialPeriod", {
+export const crmFinancialPeriods = pgTable("crm_financial_periods", {
   id: text("id").primaryKey(),
-  companyId: text("companyId").notNull(),
-  financialYear: integer("financialYear").notNull(),
-  periodNumber: integer("periodNumber").notNull(),
+  companyId: text("company_id").notNull(),
+  financialYear: integer("financial_year").notNull(),
+  periodNumber: integer("period_number").notNull(),
   label: text("label").notNull(),
-  startDate: timestamp("startDate", { mode: "string" }).notNull(),
-  endDate: timestamp("endDate", { mode: "string" }).notNull(),
-  status: crmFinancialPeriodStatus("status").notNull(),
-  closedAt: timestamp("closedAt", { mode: "string" }),
-  closedById: text("closedById"),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  startDate: timestamp("start_date", { mode: "string" }).notNull(),
+  endDate: timestamp("end_date", { mode: "string" }).notNull(),
+  status: text("status", { enum: crmFinancialPeriodStatus }).notNull(),
+  closedAt: timestamp("closed_at", { mode: "string" }),
+  closedById: text("closed_by_id"),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // A balanced set of debits and credits. Immutable once POSTED — a mistake is
 // corrected by a linked reversing entry (reverseJournalEntry), never by
 // editing these rows. See lib/accounting/posting.ts, the only module
 // permitted to write this table and crmJournalLines.
-export const crmJournalEntries = crmSchema.table("JournalEntry", {
+export const crmJournalEntries = pgTable("crm_journal_entries", {
   id: text("id").primaryKey(),
-  entryNumber: text("entryNumber").notNull(),
-  entryDate: timestamp("entryDate", { mode: "string" }).notNull(),
-  periodId: text("periodId").notNull(),
+  entryNumber: text("entry_number").notNull(),
+  entryDate: timestamp("entry_date", { mode: "string" }).notNull(),
+  periodId: text("period_id").notNull(),
   narration: text("narration").notNull(),
-  status: crmJournalEntryStatus("status").notNull(),
-  sourceType: crmJournalSourceType("sourceType").notNull(),
-  sourceId: text("sourceId"),
-  idempotencyKey: text("idempotencyKey").notNull(),
-  reversesEntryId: text("reversesEntryId"),
-  postedById: text("postedById").notNull(),
-  postedAt: timestamp("postedAt", { mode: "string" }).notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  status: text("status", { enum: crmJournalEntryStatus }).notNull(),
+  sourceType: text("source_type", { enum: crmJournalSourceType }).notNull(),
+  sourceId: text("source_id"),
+  idempotencyKey: text("idempotency_key").notNull(),
+  reversesEntryId: text("reverses_entry_id"),
+  postedById: text("posted_by_id").notNull(),
+  postedAt: timestamp("posted_at", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // One side of one entry. Exactly one of debit/credit is non-zero, and both
 // are non-negative — enforced in posting.ts, never by a DB constraint, same
 // as everywhere else in this codebase that enforces invariants in code.
-export const crmJournalLines = crmSchema.table("JournalLine", {
+export const crmJournalLines = pgTable("crm_journal_lines", {
   id: text("id").primaryKey(),
-  entryId: text("entryId").notNull(),
-  lineNumber: integer("lineNumber").notNull(),
-  accountId: text("accountId").notNull(),
+  entryId: text("entry_id").notNull(),
+  lineNumber: integer("line_number").notNull(),
+  accountId: text("account_id").notNull(),
   debit: numeric("debit", { precision: 16, scale: 2 }).notNull(),
   credit: numeric("credit", { precision: 16, scale: 2 }).notNull(),
   narration: text("narration"),
-  partyType: crmPartyType("partyType"),
-  partyId: text("partyId"),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  partyType: text("party_type", { enum: crmPartyType }),
+  partyId: text("party_id"),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // Named links from a posting role (AccountKey, lib/accounting/account-map.ts)
 // to a real account, so no account id/code is ever hardcoded at a call site.
-export const crmAccountMappings = crmSchema.table("AccountMapping", {
+export const crmAccountMappings = pgTable("crm_account_mappings", {
   id: text("id").primaryKey(),
   key: text("key").notNull(),
-  accountId: text("accountId").notNull(),
+  accountId: text("account_id").notNull(),
   description: text("description"),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // GST rate master, keyed by HSN. isVerified defaults false — the tax engine
 // (lib/accounting/tax.ts, Phase 4b) refuses to price a line from an
 // unverified row, so a rate is never silently invented.
-export const crmTaxRates = crmSchema.table("TaxRate", {
+export const crmTaxRates = pgTable("crm_tax_rates", {
   id: text("id").primaryKey(),
-  hsnCode: text("hsnCode").notNull(),
+  hsnCode: text("hsn_code").notNull(),
   description: text("description"),
-  treatment: crmTaxTreatment("treatment").notNull(),
-  ratePercent: numeric("ratePercent", { precision: 5, scale: 2 }).notNull(),
-  cessPercent: numeric("cessPercent", { precision: 5, scale: 2 }).notNull(),
-  effectiveFrom: timestamp("effectiveFrom", { mode: "string" }).notNull(),
-  effectiveTo: timestamp("effectiveTo", { mode: "string" }),
-  isVerified: boolean("isVerified").notNull(),
-  verifiedNote: text("verifiedNote"),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  treatment: text("treatment", { enum: crmTaxTreatment }).notNull(),
+  ratePercent: numeric("rate_percent", { precision: 5, scale: 2 }).notNull(),
+  cessPercent: numeric("cess_percent", { precision: 5, scale: 2 }).notNull(),
+  effectiveFrom: timestamp("effective_from", { mode: "string" }).notNull(),
+  effectiveTo: timestamp("effective_to", { mode: "string" }),
+  isVerified: boolean("is_verified").notNull(),
+  verifiedNote: text("verified_note"),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // ============================================================
@@ -632,16 +635,16 @@ export const crmTaxRates = crmSchema.table("TaxRate", {
 // defaults/relations, not the DB itself).
 // ============================================================
 
-export const crmSalesInvoiceStatus = crmSchema.enum("SalesInvoiceStatus", [
+export const crmSalesInvoiceStatus = [
   "DRAFT", "POSTED", "PARTIALLY_PAID", "PAID", "CANCELLED",
-]);
-export const crmPaymentMethod = crmSchema.enum("PaymentMethod", [
+] as const;
+export const crmPaymentMethod = [
   "CASH", "BANK_TRANSFER", "UPI", "CHEQUE", "CARD", "OTHER",
-]);
-export const crmReceiptStatus = crmSchema.enum("ReceiptStatus", ["POSTED", "CANCELLED"]);
-export const crmCreditNoteReason = crmSchema.enum("CreditNoteReason", [
+] as const;
+export const crmReceiptStatus = ["POSTED", "CANCELLED"] as const;
+export const crmCreditNoteReason = [
   "SALES_RETURN", "RATE_DIFFERENCE", "SHORTAGE", "POST_SALE_DISCOUNT", "CANCELLATION", "OTHER",
-]);
+] as const;
 
 // A GST tax invoice. placeOfSupply/isInterState/customerGstin/sellerGstin/
 // sellerState are a snapshot taken at issue time — never re-derived later
@@ -649,67 +652,67 @@ export const crmCreditNoteReason = crmSchema.enum("CreditNoteReason", [
 // Vyapar-migration opening balance (posts to Opening Balance Equity,
 // excluded from GST output registers) — Phase 4b writes none of these,
 // they predate this port.
-export const crmSalesInvoices = crmSchema.table("SalesInvoice", {
+export const crmSalesInvoices = pgTable("crm_sales_invoices", {
   id: text("id").primaryKey(),
-  invoiceNumber: text("invoiceNumber").notNull(),
-  companyId: text("companyId").notNull(),
-  customerId: text("customerId").notNull(),
-  orderId: text("orderId"),
-  quotationId: text("quotationId"),
-  invoiceDate: timestamp("invoiceDate", { mode: "string" }).notNull(),
-  dueDate: timestamp("dueDate", { mode: "string" }),
-  placeOfSupply: text("placeOfSupply").notNull(),
-  isInterState: boolean("isInterState").notNull(),
-  customerGstin: text("customerGstin"),
-  sellerGstin: text("sellerGstin"),
-  sellerState: text("sellerState").notNull(),
-  reverseCharge: boolean("reverseCharge").notNull(),
+  invoiceNumber: text("invoice_number").notNull(),
+  companyId: text("company_id").notNull(),
+  customerId: text("customer_id").notNull(),
+  orderId: text("order_id"),
+  quotationId: text("quotation_id"),
+  invoiceDate: timestamp("invoice_date", { mode: "string" }).notNull(),
+  dueDate: timestamp("due_date", { mode: "string" }),
+  placeOfSupply: text("place_of_supply").notNull(),
+  isInterState: boolean("is_inter_state").notNull(),
+  customerGstin: text("customer_gstin"),
+  sellerGstin: text("seller_gstin"),
+  sellerState: text("seller_state").notNull(),
+  reverseCharge: boolean("reverse_charge").notNull(),
   subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
-  discountAmount: numeric("discountAmount", { precision: 14, scale: 2 }).notNull(),
-  freightAmount: numeric("freightAmount", { precision: 12, scale: 2 }).notNull(),
-  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
-  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
-  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
-  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
-  roundOff: numeric("roundOff", { precision: 6, scale: 2 }).notNull(),
-  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
-  status: crmSalesInvoiceStatus("status").notNull(),
-  isOpeningItem: boolean("isOpeningItem").notNull(),
+  discountAmount: numeric("discount_amount", { precision: 14, scale: 2 }).notNull(),
+  freightAmount: numeric("freight_amount", { precision: 12, scale: 2 }).notNull(),
+  cgstAmount: numeric("cgst_amount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgst_amount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igst_amount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cess_amount", { precision: 14, scale: 2 }).notNull(),
+  roundOff: numeric("round_off", { precision: 6, scale: 2 }).notNull(),
+  totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull(),
+  status: text("status", { enum: crmSalesInvoiceStatus }).notNull(),
+  isOpeningItem: boolean("is_opening_item").notNull(),
   notes: text("notes"),
-  termsAndConditions: text("termsAndConditions"),
-  postedEntryId: text("postedEntryId"),
-  postedAt: timestamp("postedAt", { mode: "string" }),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  termsAndConditions: text("terms_and_conditions"),
+  postedEntryId: text("posted_entry_id"),
+  postedAt: timestamp("posted_at", { mode: "string" }),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // estimatedUnitCost/estimatedCostAmount: informational-only margin snapshot,
 // never posted to the ledger. ERP's port always leaves these null for now —
 // real weighted-average costing (weightedAverageCost in CRM's costing.ts)
 // depends on PurchaseInvoice, which doesn't exist here until Phase 4c/4e.
-export const crmSalesInvoiceItems = crmSchema.table("SalesInvoiceItem", {
+export const crmSalesInvoiceItems = pgTable("crm_sales_invoice_items", {
   id: text("id").primaryKey(),
-  invoiceId: text("invoiceId").notNull(),
-  productId: text("productId"),
+  invoiceId: text("invoice_id").notNull(),
+  productId: text("product_id"),
   description: text("description").notNull(),
-  hsnCode: text("hsnCode"),
+  hsnCode: text("hsn_code"),
   unit: text("unit").notNull(),
   quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
-  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
-  discountPercent: numeric("discountPercent", { precision: 5, scale: 2 }).notNull(),
-  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }).notNull(),
-  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }).notNull(),
-  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
-  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
-  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
-  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
-  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
-  lineNumber: integer("lineNumber").notNull(),
-  estimatedCostAmount: numeric("estimatedCostAmount", { precision: 14, scale: 2 }),
-  estimatedUnitCost: numeric("estimatedUnitCost", { precision: 14, scale: 4 }),
-  quantityCredited: numeric("quantityCredited", { precision: 12, scale: 2 }).notNull(),
+  unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
+  discountPercent: numeric("discount_percent", { precision: 5, scale: 2 }).notNull(),
+  taxableValue: numeric("taxable_value", { precision: 14, scale: 2 }).notNull(),
+  taxRatePercent: numeric("tax_rate_percent", { precision: 5, scale: 2 }).notNull(),
+  cgstAmount: numeric("cgst_amount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgst_amount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igst_amount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cess_amount", { precision: 14, scale: 2 }).notNull(),
+  lineTotal: numeric("line_total", { precision: 14, scale: 2 }).notNull(),
+  lineNumber: integer("line_number").notNull(),
+  estimatedCostAmount: numeric("estimated_cost_amount", { precision: 14, scale: 2 }),
+  estimatedUnitCost: numeric("estimated_unit_cost", { precision: 14, scale: 4 }),
+  quantityCredited: numeric("quantity_credited", { precision: 12, scale: 2 }).notNull(),
 });
 
 // Money received, not tied to one invoice — allocated afterward across
@@ -719,34 +722,34 @@ export const crmSalesInvoiceItems = crmSchema.table("SalesInvoiceItem", {
 // real cap on what can be allocated. CHEQUE's special "hold in
 // UNDEPOSITED_CHEQUES until it clears" workflow (lib/accounting/cheques.ts)
 // is implemented as of Phase 4d — see receipts.ts's recordReceipt().
-export const crmReceipts = crmSchema.table("Receipt", {
+export const crmReceipts = pgTable("crm_receipts", {
   id: text("id").primaryKey(),
-  receiptNumber: text("receiptNumber").notNull(),
-  companyId: text("companyId").notNull(),
-  customerId: text("customerId").notNull(),
-  receiptDate: timestamp("receiptDate", { mode: "string" }).notNull(),
+  receiptNumber: text("receipt_number").notNull(),
+  companyId: text("company_id").notNull(),
+  customerId: text("customer_id").notNull(),
+  receiptDate: timestamp("receipt_date", { mode: "string" }).notNull(),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
-  method: crmPaymentMethod("method").notNull(),
+  method: text("method", { enum: crmPaymentMethod }).notNull(),
   reference: text("reference"),
-  depositAccountId: text("depositAccountId").notNull(),
-  status: crmReceiptStatus("status").notNull(),
+  depositAccountId: text("deposit_account_id").notNull(),
+  status: text("status", { enum: crmReceiptStatus }).notNull(),
   notes: text("notes"),
-  postedEntryId: text("postedEntryId"),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
-  tdsDeducted: numeric("tdsDeducted", { precision: 14, scale: 2 }).notNull(),
+  postedEntryId: text("posted_entry_id"),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
+  tdsDeducted: numeric("tds_deducted", { precision: 14, scale: 2 }).notNull(),
 });
 
 // Unique per (receiptId, invoiceId) pair — enforced in code (recordReceipt),
 // not a DB constraint, same as every other invariant in this codebase.
-export const crmReceiptAllocations = crmSchema.table("ReceiptAllocation", {
+export const crmReceiptAllocations = pgTable("crm_receipt_allocations", {
   id: text("id").primaryKey(),
-  receiptId: text("receiptId").notNull(),
-  invoiceId: text("invoiceId").notNull(),
+  receiptId: text("receipt_id").notNull(),
+  invoiceId: text("invoice_id").notNull(),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // Adjusts a posted invoice without editing/deleting it (a GST requirement).
@@ -754,49 +757,49 @@ export const crmReceiptAllocations = crmSchema.table("ReceiptAllocation", {
 // priced amounts — never re-resolved from the current TaxRate, since the
 // original supply's tax rate must be preserved even if the rate master has
 // since changed.
-export const crmCreditNotes = crmSchema.table("CreditNote", {
+export const crmCreditNotes = pgTable("crm_credit_notes", {
   id: text("id").primaryKey(),
-  creditNoteNumber: text("creditNoteNumber").notNull(),
-  companyId: text("companyId").notNull(),
-  customerId: text("customerId").notNull(),
-  invoiceId: text("invoiceId"),
-  noteDate: timestamp("noteDate", { mode: "string" }).notNull(),
-  reason: crmCreditNoteReason("reason").notNull(),
+  creditNoteNumber: text("credit_note_number").notNull(),
+  companyId: text("company_id").notNull(),
+  customerId: text("customer_id").notNull(),
+  invoiceId: text("invoice_id"),
+  noteDate: timestamp("note_date", { mode: "string" }).notNull(),
+  reason: text("reason", { enum: crmCreditNoteReason }).notNull(),
   narration: text("narration"),
-  placeOfSupply: text("placeOfSupply").notNull(),
-  isInterState: boolean("isInterState").notNull(),
+  placeOfSupply: text("place_of_supply").notNull(),
+  isInterState: boolean("is_inter_state").notNull(),
   subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
-  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
-  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
-  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
-  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
-  roundOff: numeric("roundOff", { precision: 6, scale: 2 }).notNull(),
-  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
-  postedEntryId: text("postedEntryId"),
-  postedAt: timestamp("postedAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  cgstAmount: numeric("cgst_amount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgst_amount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igst_amount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cess_amount", { precision: 14, scale: 2 }).notNull(),
+  roundOff: numeric("round_off", { precision: 6, scale: 2 }).notNull(),
+  totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull(),
+  postedEntryId: text("posted_entry_id"),
+  postedAt: timestamp("posted_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
 });
 
-export const crmCreditNoteItems = crmSchema.table("CreditNoteItem", {
+export const crmCreditNoteItems = pgTable("crm_credit_note_items", {
   id: text("id").primaryKey(),
-  creditNoteId: text("creditNoteId").notNull(),
-  productId: text("productId"),
+  creditNoteId: text("credit_note_id").notNull(),
+  productId: text("product_id"),
   description: text("description").notNull(),
-  hsnCode: text("hsnCode"),
+  hsnCode: text("hsn_code"),
   unit: text("unit").notNull(),
   quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
-  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
-  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }).notNull(),
-  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }).notNull(),
-  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
-  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
-  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
-  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
-  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
-  lineNumber: integer("lineNumber").notNull(),
+  unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
+  taxableValue: numeric("taxable_value", { precision: 14, scale: 2 }).notNull(),
+  taxRatePercent: numeric("tax_rate_percent", { precision: 5, scale: 2 }).notNull(),
+  cgstAmount: numeric("cgst_amount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgst_amount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igst_amount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cess_amount", { precision: 14, scale: 2 }).notNull(),
+  lineTotal: numeric("line_total", { precision: 14, scale: 2 }).notNull(),
+  lineNumber: integer("line_number").notNull(),
 });
 
 // ============================================================
@@ -821,35 +824,35 @@ export const crmCreditNoteItems = crmSchema.table("CreditNoteItem", {
 // unaffected. See migrations/0006_phase4c_vendor_supplier_link.sql.
 // ============================================================
 
-export const crmPurchaseInvoiceStatus = crmSchema.enum("PurchaseInvoiceStatus", [
+export const crmPurchaseInvoiceStatus = [
   "DRAFT", "POSTED", "PARTIALLY_PAID", "PAID", "CANCELLED",
-]);
-export const crmItcEligibility = crmSchema.enum("ItcEligibility", [
+] as const;
+export const crmItcEligibility = [
   "INPUTS", "CAPITAL_GOODS", "INPUT_SERVICES", "INELIGIBLE",
-]);
+] as const;
 
 // CRM's own supplier record. `vendorId` is the Phase 4c merge link — null
 // for any CRM supplier not yet matched to an ERP vendor (none, after
 // scripts/phase4c-link-suppliers.mjs runs for the one real row that exists
 // today, but future suppliers created by hand in CRM's own app would start
 // unlinked same as a pre-Phase-3a crm.Product once did).
-export const crmSuppliers = crmSchema.table("Supplier", {
+export const crmSuppliers = pgTable("crm_suppliers", {
   id: text("id").primaryKey(),
-  supplierCode: text("supplierCode").notNull(),
+  supplierCode: text("supplier_code").notNull(),
   name: text("name").notNull(),
-  contactPerson: text("contactPerson"),
+  contactPerson: text("contact_person"),
   phone: text("phone"),
   email: text("email"),
-  gstNumber: text("gstNumber"),
+  gstNumber: text("gst_number"),
   address: text("address"),
   state: text("state"),
   district: text("district"),
-  isActive: boolean("isActive").notNull(),
+  isActive: boolean("is_active").notNull(),
   notes: text("notes"),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
-  vendorId: integer("vendorId"),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
+  vendorId: integer("vendor_id"),
 });
 
 // A supplier's own invoice number (unique per supplier, not globally — two
@@ -863,35 +866,35 @@ export const crmSuppliers = crmSchema.table("Supplier", {
 // purchase-invoicing.ts's dual posting path. purchaseOrderId/lotId
 // (Phase 4c additions) are this invoice's optional link to the ERP
 // Procurement PO / goods-receipt (a `lots` row) that produced it.
-export const crmPurchaseInvoices = crmSchema.table("PurchaseInvoice", {
+export const crmPurchaseInvoices = pgTable("crm_purchase_invoices", {
   id: text("id").primaryKey(),
-  invoiceNumber: text("invoiceNumber").notNull(),
-  supplierId: text("supplierId").notNull(),
-  companyId: text("companyId"),
-  invoiceDate: timestamp("invoiceDate", { mode: "string" }).notNull(),
+  invoiceNumber: text("invoice_number").notNull(),
+  supplierId: text("supplier_id").notNull(),
+  companyId: text("company_id"),
+  invoiceDate: timestamp("invoice_date", { mode: "string" }).notNull(),
   subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
-  taxAmount: numeric("taxAmount", { precision: 14, scale: 2 }).notNull(),
-  totalAmount: numeric("totalAmount", { precision: 14, scale: 2 }).notNull(),
-  isInterState: boolean("isInterState"),
-  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
-  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
-  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
-  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }).notNull(),
-  supplierGstin: text("supplierGstin"),
-  placeOfSupply: text("placeOfSupply"),
-  isReverseCharge: boolean("isReverseCharge").notNull(),
-  itcEligibility: crmItcEligibility("itcEligibility").notNull(),
-  status: crmPurchaseInvoiceStatus("status").notNull(),
-  isOpeningItem: boolean("isOpeningItem").notNull(),
-  postedEntryId: text("postedEntryId"),
-  postedAt: timestamp("postedAt", { mode: "string" }),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  taxAmount: numeric("tax_amount", { precision: 14, scale: 2 }).notNull(),
+  totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull(),
+  isInterState: boolean("is_inter_state"),
+  cgstAmount: numeric("cgst_amount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgst_amount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igst_amount", { precision: 14, scale: 2 }).notNull(),
+  cessAmount: numeric("cess_amount", { precision: 14, scale: 2 }).notNull(),
+  supplierGstin: text("supplier_gstin"),
+  placeOfSupply: text("place_of_supply"),
+  isReverseCharge: boolean("is_reverse_charge").notNull(),
+  itcEligibility: text("itc_eligibility", { enum: crmItcEligibility }).notNull(),
+  status: text("status", { enum: crmPurchaseInvoiceStatus }).notNull(),
+  isOpeningItem: boolean("is_opening_item").notNull(),
+  postedEntryId: text("posted_entry_id"),
+  postedAt: timestamp("posted_at", { mode: "string" }),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
   notes: text("notes"),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
-  purchaseOrderId: integer("purchaseOrderId"),
-  lotId: integer("lotId"),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
+  purchaseOrderId: integer("purchase_order_id"),
+  lotId: integer("lot_id"),
 });
 
 // taxRatePercent/taxableValue/cgst/sgst/igst/cess are all nullable here
@@ -899,21 +902,21 @@ export const crmPurchaseInvoices = crmSchema.table("PurchaseInvoice", {
 // extracts a per-line HSN/rate, so an item captured today has none of
 // these until — if ever — someone fills in an hsnCode and posting prices
 // it line-by-line. Null means "line tax unavailable," never a false zero.
-export const crmPurchaseInvoiceItems = crmSchema.table("PurchaseInvoiceItem", {
+export const crmPurchaseInvoiceItems = pgTable("crm_purchase_invoice_items", {
   id: text("id").primaryKey(),
-  invoiceId: text("invoiceId").notNull(),
-  productId: text("productId"),
+  invoiceId: text("invoice_id").notNull(),
+  productId: text("product_id"),
   description: text("description").notNull(),
   quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
-  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
-  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
-  hsnCode: text("hsnCode"),
-  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }),
-  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }),
-  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }),
-  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }),
-  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }),
-  cessAmount: numeric("cessAmount", { precision: 14, scale: 2 }),
+  unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
+  lineTotal: numeric("line_total", { precision: 14, scale: 2 }).notNull(),
+  hsnCode: text("hsn_code"),
+  taxRatePercent: numeric("tax_rate_percent", { precision: 5, scale: 2 }),
+  taxableValue: numeric("taxable_value", { precision: 14, scale: 2 }),
+  cgstAmount: numeric("cgst_amount", { precision: 14, scale: 2 }),
+  sgstAmount: numeric("sgst_amount", { precision: 14, scale: 2 }),
+  igstAmount: numeric("igst_amount", { precision: 14, scale: 2 }),
+  cessAmount: numeric("cess_amount", { precision: 14, scale: 2 }),
 });
 
 // Mirrors crmReceipts exactly, direction reversed: money leaves a cash/bank
@@ -921,34 +924,34 @@ export const crmPurchaseInvoiceItems = crmSchema.table("PurchaseInvoiceItem", {
 // becomes an advance in ADVANCE_TO_SUPPLIER. CHEQUE's cheque-hold/
 // UNWITHDRAWN_CHEQUES workflow is implemented as of Phase 4d — see
 // supplier-payments.ts's recordSupplierPayment().
-export const crmSupplierPayments = crmSchema.table("SupplierPayment", {
+export const crmSupplierPayments = pgTable("crm_supplier_payments", {
   id: text("id").primaryKey(),
-  paymentNumber: text("paymentNumber").notNull(),
-  companyId: text("companyId").notNull(),
-  supplierId: text("supplierId").notNull(),
-  paymentDate: timestamp("paymentDate", { mode: "string" }).notNull(),
+  paymentNumber: text("payment_number").notNull(),
+  companyId: text("company_id").notNull(),
+  supplierId: text("supplier_id").notNull(),
+  paymentDate: timestamp("payment_date", { mode: "string" }).notNull(),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
-  method: crmPaymentMethod("method").notNull(),
+  method: text("method", { enum: crmPaymentMethod }).notNull(),
   reference: text("reference"),
-  paymentAccountId: text("paymentAccountId").notNull(),
-  status: crmReceiptStatus("status").notNull(),
+  paymentAccountId: text("payment_account_id").notNull(),
+  status: text("status", { enum: crmReceiptStatus }).notNull(),
   notes: text("notes"),
-  postedEntryId: text("postedEntryId"),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
-  tdsDeducted: numeric("tdsDeducted", { precision: 14, scale: 2 }).notNull(),
+  postedEntryId: text("posted_entry_id"),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
+  tdsDeducted: numeric("tds_deducted", { precision: 14, scale: 2 }).notNull(),
 });
 
 // Unique per (paymentId, invoiceId) pair — enforced in code
 // (recordSupplierPayment), not a DB constraint, same as crmReceiptAllocations.
-export const crmSupplierPaymentAllocations = crmSchema.table("SupplierPaymentAllocation", {
+export const crmSupplierPaymentAllocations = pgTable("crm_supplier_payment_allocations", {
   id: text("id").primaryKey(),
-  paymentId: text("paymentId").notNull(),
-  invoiceId: text("invoiceId").notNull(),
+  paymentId: text("payment_id").notNull(),
+  invoiceId: text("invoice_id").notNull(),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // ============================================================
@@ -962,108 +965,108 @@ export const crmSupplierPaymentAllocations = crmSchema.table("SupplierPaymentAll
 // exist live (information_schema), not from schema.prisma.
 // ============================================================
 
-export const crmExpenseStatus = crmSchema.enum("ExpenseStatus", ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "CANCELLED"]);
-export const crmOtherIncomeStatus = crmSchema.enum("OtherIncomeStatus", ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "CANCELLED"]);
-export const crmChequeDirection = crmSchema.enum("ChequeDirection", ["RECEIVED", "ISSUED"]);
-export const crmChequeStatus = crmSchema.enum("ChequeStatus", ["OPEN", "DEPOSITED", "CLEARED", "CANCELLED"]);
-export const crmBankStatementLineStatus = crmSchema.enum("BankStatementLineStatus", ["UNMATCHED", "MATCHED", "IGNORED"]);
-export const crmCashBankTxnType = crmSchema.enum("CashBankTxnType", [
+export const crmExpenseStatus = ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "CANCELLED"] as const;
+export const crmOtherIncomeStatus = ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "CANCELLED"] as const;
+export const crmChequeDirection = ["RECEIVED", "ISSUED"] as const;
+export const crmChequeStatus = ["OPEN", "DEPOSITED", "CLEARED", "CANCELLED"] as const;
+export const crmBankStatementLineStatus = ["UNMATCHED", "MATCHED", "IGNORED"] as const;
+export const crmCashBankTxnType = [
   "DEPOSIT", "WITHDRAWAL", "TRANSFER", "BANK_CHARGE", "INTEREST_INCOME", "CASH_ADJUSTMENT", "BANK_ADJ_INCREASE", "BANK_ADJ_DECREASE",
-]);
+] as const;
 
 // A simple, immediately-paid expense — rent, courier, office supplies — as
 // distinct from a PurchaseInvoice, which carries an ongoing AP balance.
 // DRAFT -> SUBMITTED -> APPROVED (posts in the same step) or REJECTED/
 // CANCELLED. Two shapes coexist: a legacy flat amount (no items, `amount`
 // entered directly) or an itemised expense (crmExpenseItems, optional GST).
-export const crmExpenses = crmSchema.table("Expense", {
+export const crmExpenses = pgTable("crm_expenses", {
   id: text("id").primaryKey(),
-  expenseNumber: text("expenseNumber").notNull(),
-  companyId: text("companyId").notNull(),
-  expenseDate: timestamp("expenseDate", { mode: "string" }).notNull(),
-  categoryAccountId: text("categoryAccountId").notNull(),
-  payeeName: text("payeeName").notNull(),
+  expenseNumber: text("expense_number").notNull(),
+  companyId: text("company_id").notNull(),
+  expenseDate: timestamp("expense_date", { mode: "string" }).notNull(),
+  categoryAccountId: text("category_account_id").notNull(),
+  payeeName: text("payee_name").notNull(),
   description: text("description"),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
-  method: crmPaymentMethod("method").notNull(),
-  paymentAccountId: text("paymentAccountId").notNull(),
-  status: crmExpenseStatus("status").notNull(),
-  submittedAt: timestamp("submittedAt", { mode: "string" }),
-  approvedById: text("approvedById"),
-  approvedAt: timestamp("approvedAt", { mode: "string" }),
-  rejectedReason: text("rejectedReason"),
-  postedEntryId: text("postedEntryId"),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
-  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
-  claimInputCredit: boolean("claimInputCredit").notNull(),
-  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
-  isGstApplicable: boolean("isGstApplicable").notNull(),
-  roundOff: numeric("roundOff", { precision: 6, scale: 2 }).notNull(),
-  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
+  method: text("method", { enum: crmPaymentMethod }).notNull(),
+  paymentAccountId: text("payment_account_id").notNull(),
+  status: text("status", { enum: crmExpenseStatus }).notNull(),
+  submittedAt: timestamp("submitted_at", { mode: "string" }),
+  approvedById: text("approved_by_id"),
+  approvedAt: timestamp("approved_at", { mode: "string" }),
+  rejectedReason: text("rejected_reason"),
+  postedEntryId: text("posted_entry_id"),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
+  cgstAmount: numeric("cgst_amount", { precision: 14, scale: 2 }).notNull(),
+  claimInputCredit: boolean("claim_input_credit").notNull(),
+  igstAmount: numeric("igst_amount", { precision: 14, scale: 2 }).notNull(),
+  isGstApplicable: boolean("is_gst_applicable").notNull(),
+  roundOff: numeric("round_off", { precision: 6, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgst_amount", { precision: 14, scale: 2 }).notNull(),
   subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
-  transportAmount: numeric("transportAmount", { precision: 12, scale: 2 }).notNull(),
+  transportAmount: numeric("transport_amount", { precision: 12, scale: 2 }).notNull(),
 });
 
-export const crmExpenseItems = crmSchema.table("ExpenseItem", {
+export const crmExpenseItems = pgTable("crm_expense_items", {
   id: text("id").primaryKey(),
-  expenseId: text("expenseId").notNull(),
+  expenseId: text("expense_id").notNull(),
   description: text("description").notNull(),
   quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
-  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
-  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }).notNull(),
-  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }).notNull(),
-  taxAmount: numeric("taxAmount", { precision: 14, scale: 2 }).notNull(),
-  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
-  lineNumber: integer("lineNumber").notNull(),
+  unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
+  taxRatePercent: numeric("tax_rate_percent", { precision: 5, scale: 2 }).notNull(),
+  taxableValue: numeric("taxable_value", { precision: 14, scale: 2 }).notNull(),
+  taxAmount: numeric("tax_amount", { precision: 14, scale: 2 }).notNull(),
+  lineTotal: numeric("line_total", { precision: 14, scale: 2 }).notNull(),
+  lineNumber: integer("line_number").notNull(),
 });
 
 // The dual of crmExpenses: miscellaneous income that isn't a sale (scrap
 // sold, bank interest, a one-off service charge). Same lifecycle, every
 // Dr/Cr reversed — money comes IN (depositAccountId), and any GST it
 // carries is always output tax owed, never a claimable credit.
-export const crmOtherIncome = crmSchema.table("OtherIncome", {
+export const crmOtherIncome = pgTable("crm_other_income", {
   id: text("id").primaryKey(),
-  incomeNumber: text("incomeNumber").notNull(),
-  companyId: text("companyId").notNull(),
-  incomeDate: timestamp("incomeDate", { mode: "string" }).notNull(),
-  categoryAccountId: text("categoryAccountId").notNull(),
-  payerName: text("payerName").notNull(),
+  incomeNumber: text("income_number").notNull(),
+  companyId: text("company_id").notNull(),
+  incomeDate: timestamp("income_date", { mode: "string" }).notNull(),
+  categoryAccountId: text("category_account_id").notNull(),
+  payerName: text("payer_name").notNull(),
   description: text("description"),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
-  isGstApplicable: boolean("isGstApplicable").notNull(),
+  isGstApplicable: boolean("is_gst_applicable").notNull(),
   subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
-  cgstAmount: numeric("cgstAmount", { precision: 14, scale: 2 }).notNull(),
-  sgstAmount: numeric("sgstAmount", { precision: 14, scale: 2 }).notNull(),
-  igstAmount: numeric("igstAmount", { precision: 14, scale: 2 }).notNull(),
-  roundOff: numeric("roundOff", { precision: 6, scale: 2 }).notNull(),
-  method: crmPaymentMethod("method").notNull(),
-  depositAccountId: text("depositAccountId").notNull(),
-  status: crmOtherIncomeStatus("status").notNull(),
-  submittedAt: timestamp("submittedAt", { mode: "string" }),
-  approvedById: text("approvedById"),
-  approvedAt: timestamp("approvedAt", { mode: "string" }),
-  rejectedReason: text("rejectedReason"),
-  postedEntryId: text("postedEntryId"),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  cgstAmount: numeric("cgst_amount", { precision: 14, scale: 2 }).notNull(),
+  sgstAmount: numeric("sgst_amount", { precision: 14, scale: 2 }).notNull(),
+  igstAmount: numeric("igst_amount", { precision: 14, scale: 2 }).notNull(),
+  roundOff: numeric("round_off", { precision: 6, scale: 2 }).notNull(),
+  method: text("method", { enum: crmPaymentMethod }).notNull(),
+  depositAccountId: text("deposit_account_id").notNull(),
+  status: text("status", { enum: crmOtherIncomeStatus }).notNull(),
+  submittedAt: timestamp("submitted_at", { mode: "string" }),
+  approvedById: text("approved_by_id"),
+  approvedAt: timestamp("approved_at", { mode: "string" }),
+  rejectedReason: text("rejected_reason"),
+  postedEntryId: text("posted_entry_id"),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
-export const crmOtherIncomeItems = crmSchema.table("OtherIncomeItem", {
+export const crmOtherIncomeItems = pgTable("crm_other_income_items", {
   id: text("id").primaryKey(),
-  otherIncomeId: text("otherIncomeId").notNull(),
+  otherIncomeId: text("other_income_id").notNull(),
   description: text("description").notNull(),
   quantity: numeric("quantity", { precision: 12, scale: 2 }).notNull(),
-  unitPrice: numeric("unitPrice", { precision: 12, scale: 2 }).notNull(),
-  taxRatePercent: numeric("taxRatePercent", { precision: 5, scale: 2 }).notNull(),
-  taxableValue: numeric("taxableValue", { precision: 14, scale: 2 }).notNull(),
-  taxAmount: numeric("taxAmount", { precision: 14, scale: 2 }).notNull(),
-  lineTotal: numeric("lineTotal", { precision: 14, scale: 2 }).notNull(),
-  lineNumber: integer("lineNumber").notNull(),
+  unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
+  taxRatePercent: numeric("tax_rate_percent", { precision: 5, scale: 2 }).notNull(),
+  taxableValue: numeric("taxable_value", { precision: 14, scale: 2 }).notNull(),
+  taxAmount: numeric("tax_amount", { precision: 14, scale: 2 }).notNull(),
+  lineTotal: numeric("line_total", { precision: 14, scale: 2 }).notNull(),
+  lineNumber: integer("line_number").notNull(),
 });
 
 // Bank account master. The money still lives on a crmLedgerAccounts row
@@ -1072,30 +1075,30 @@ export const crmOtherIncomeItems = crmSchema.table("OtherIncomeItem", {
 // opening balance, posted once against OPENING_BALANCE_EQUITY.
 // `isActive` is a display flag for pickers; it does not deactivate the
 // underlying ledger account.
-export const crmBankAccounts = crmSchema.table("BankAccount", {
+export const crmBankAccounts = pgTable("crm_bank_accounts", {
   id: text("id").primaryKey(),
-  ledgerAccountId: text("ledgerAccountId").notNull(),
-  displayName: text("displayName").notNull(),
-  bankName: text("bankName"),
+  ledgerAccountId: text("ledger_account_id").notNull(),
+  displayName: text("display_name").notNull(),
+  bankName: text("bank_name"),
   branch: text("branch"),
-  accountNumber: text("accountNumber"),
+  accountNumber: text("account_number"),
   ifsc: text("ifsc"),
-  accountHolderName: text("accountHolderName"),
-  upiId: text("upiId"),
-  isOverdraft: boolean("isOverdraft").notNull(),
-  printOnInvoice: boolean("printOnInvoice").notNull(),
-  openingBalance: numeric("openingBalance", { precision: 14, scale: 2 }).notNull(),
-  openingDate: timestamp("openingDate", { mode: "string" }),
-  openingEntryId: text("openingEntryId"),
-  openingRevision: integer("openingRevision").notNull(),
-  linkedExistingLedger: boolean("linkedExistingLedger").notNull(),
-  isActive: boolean("isActive").notNull(),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  accountHolderName: text("account_holder_name"),
+  upiId: text("upi_id"),
+  isOverdraft: boolean("is_overdraft").notNull(),
+  printOnInvoice: boolean("print_on_invoice").notNull(),
+  openingBalance: numeric("opening_balance", { precision: 14, scale: 2 }).notNull(),
+  openingDate: timestamp("opening_date", { mode: "string" }),
+  openingEntryId: text("opening_entry_id"),
+  openingRevision: integer("opening_revision").notNull(),
+  linkedExistingLedger: boolean("linked_existing_ledger").notNull(),
+  isActive: boolean("is_active").notNull(),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
   // Saved column-mapping for the next bank-statement import, so the
   // mapping step is skipped after the first upload for this bank.
-  statementColumnMap: jsonb("statementColumnMap"),
+  statementColumnMap: jsonb("statement_column_map"),
 });
 
 // A cheque held in transit — RECEIVED (sits in UNDEPOSITED_CHEQUES until
@@ -1103,21 +1106,21 @@ export const crmBankAccounts = crmSchema.table("BankAccount", {
 // clears the issuer's bank). Exactly one of receiptId/supplierPaymentId is
 // set, matching which direction created it. transferRevision lets a
 // reopen-then-retransfer cycle post a fresh idempotency key each time.
-export const crmCheques = crmSchema.table("Cheque", {
+export const crmCheques = pgTable("crm_cheques", {
   id: text("id").primaryKey(),
-  direction: crmChequeDirection("direction").notNull(),
-  status: crmChequeStatus("status").notNull(),
-  chequeNumber: text("chequeNumber"),
+  direction: text("direction", { enum: crmChequeDirection }).notNull(),
+  status: text("status", { enum: crmChequeStatus }).notNull(),
+  chequeNumber: text("cheque_number"),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
-  chequeDate: timestamp("chequeDate", { mode: "string" }).notNull(),
-  receiptId: text("receiptId"),
-  supplierPaymentId: text("supplierPaymentId"),
-  bankLedgerAccountId: text("bankLedgerAccountId"),
-  transferDate: timestamp("transferDate", { mode: "string" }),
-  transferEntryId: text("transferEntryId"),
-  transferRevision: integer("transferRevision").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  chequeDate: timestamp("cheque_date", { mode: "string" }).notNull(),
+  receiptId: text("receipt_id"),
+  supplierPaymentId: text("supplier_payment_id"),
+  bankLedgerAccountId: text("bank_ledger_account_id"),
+  transferDate: timestamp("transfer_date", { mode: "string" }),
+  transferEntryId: text("transfer_entry_id"),
+  transferRevision: integer("transfer_revision").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // One row per uploaded bank-statement line, grouped by importBatch.
@@ -1125,21 +1128,21 @@ export const crmCheques = crmSchema.table("Cheque", {
 // confirming it cleared — matching never posts anything new.
 // matchedJournalLineId is unique: a journal line can be claimed by at most
 // one statement line, enforced by the live DB's own unique index.
-export const crmBankStatementLines = crmSchema.table("BankStatementLine", {
+export const crmBankStatementLines = pgTable("crm_bank_statement_lines", {
   id: text("id").primaryKey(),
-  bankAccountId: text("bankAccountId").notNull(),
-  importBatch: text("importBatch").notNull(),
-  txnDate: timestamp("txnDate", { mode: "string" }).notNull(),
+  bankAccountId: text("bank_account_id").notNull(),
+  importBatch: text("import_batch").notNull(),
+  txnDate: timestamp("txn_date", { mode: "string" }).notNull(),
   description: text("description").notNull(),
   reference: text("reference"),
   withdrawal: numeric("withdrawal", { precision: 14, scale: 2 }).notNull(),
   deposit: numeric("deposit", { precision: 14, scale: 2 }).notNull(),
-  status: crmBankStatementLineStatus("status").notNull(),
-  matchedJournalLineId: text("matchedJournalLineId"),
-  matchedAt: timestamp("matchedAt", { mode: "string" }),
-  matchedById: text("matchedById"),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  status: text("status", { enum: crmBankStatementLineStatus }).notNull(),
+  matchedJournalLineId: text("matched_journal_line_id"),
+  matchedAt: timestamp("matched_at", { mode: "string" }),
+  matchedById: text("matched_by_id"),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // The catch-all for cash/bank movement not already captured by a Receipt,
@@ -1147,19 +1150,19 @@ export const crmBankStatementLines = crmSchema.table("BankStatementLine", {
 // transfers, bank charges, interest income, and a physical cash-count
 // correction. `type` only decides which side of the entry each account
 // landed on at creation time — never branched on again afterward.
-export const crmCashBankTransactions = crmSchema.table("CashBankTransaction", {
+export const crmCashBankTransactions = pgTable("crm_cash_bank_transactions", {
   id: text("id").primaryKey(),
-  type: crmCashBankTxnType("type").notNull(),
-  txnDate: timestamp("txnDate", { mode: "string" }).notNull(),
-  debitAccountId: text("debitAccountId").notNull(),
-  creditAccountId: text("creditAccountId").notNull(),
+  type: text("type", { enum: crmCashBankTxnType }).notNull(),
+  txnDate: timestamp("txn_date", { mode: "string" }).notNull(),
+  debitAccountId: text("debit_account_id").notNull(),
+  creditAccountId: text("credit_account_id").notNull(),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
   reference: text("reference"),
   notes: text("notes"),
-  postedEntryId: text("postedEntryId"),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  postedEntryId: text("posted_entry_id"),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // ============================================================
@@ -1170,144 +1173,144 @@ export const crmCashBankTransactions = crmSchema.table("CashBankTransaction", {
 // that introspection, not from schema.prisma.
 // ============================================================
 
-export const crmLoanStatus = crmSchema.enum("LoanStatus", ["ACTIVE", "CLOSED", "CANCELLED"]);
-export const crmLoanTransactionType = crmSchema.enum("LoanTransactionType", ["PROCESSING_FEE", "CHARGES", "TOP_UP"]);
-export const crmFixedAssetStatus = crmSchema.enum("FixedAssetStatus", ["ACTIVE", "DISPOSED", "CANCELLED"]);
-export const crmStockValuationStatus = crmSchema.enum("StockValuationStatus", ["DRAFT", "POSTED", "CANCELLED"]);
+export const crmLoanStatus = ["ACTIVE", "CLOSED", "CANCELLED"] as const;
+export const crmLoanTransactionType = ["PROCESSING_FEE", "CHARGES", "TOP_UP"] as const;
+export const crmFixedAssetStatus = ["ACTIVE", "DISPOSED", "CANCELLED"] as const;
+export const crmStockValuationStatus = ["DRAFT", "POSTED", "CANCELLED"] as const;
 
 // The loan register: a FEW, named, accountant-created liabilities, each with
 // its OWN LedgerAccount under 2220 Loan Accounts (never 2210 Loans, which
 // already carries a real pre-Phase-9 balance and must never be touched).
 // outstandingPrincipal (loans.ts) is deliberately never a stored column —
 // see that function's own comment.
-export const crmLoans = crmSchema.table("Loan", {
+export const crmLoans = pgTable("crm_loans", {
   id: text("id").primaryKey(),
-  lenderName: text("lenderName").notNull(),
-  lenderReference: text("lenderReference"),
-  loanAccountId: text("loanAccountId").notNull(),
-  disbursedToAccountId: text("disbursedToAccountId").notNull(),
+  lenderName: text("lender_name").notNull(),
+  lenderReference: text("lender_reference"),
+  loanAccountId: text("loan_account_id").notNull(),
+  disbursedToAccountId: text("disbursed_to_account_id").notNull(),
   principal: numeric("principal", { precision: 14, scale: 2 }).notNull(),
-  annualRatePercent: numeric("annualRatePercent", { precision: 6, scale: 3 }).notNull(),
-  tenureMonths: integer("tenureMonths").notNull(),
-  startDate: timestamp("startDate", { mode: "string" }).notNull(),
-  emiAmount: numeric("emiAmount", { precision: 14, scale: 2 }).notNull(),
-  status: crmLoanStatus("status").notNull(),
-  disbursementEntryId: text("disbursementEntryId"),
-  closedAt: timestamp("closedAt", { mode: "string" }),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
+  annualRatePercent: numeric("annual_rate_percent", { precision: 6, scale: 3 }).notNull(),
+  tenureMonths: integer("tenure_months").notNull(),
+  startDate: timestamp("start_date", { mode: "string" }).notNull(),
+  emiAmount: numeric("emi_amount", { precision: 14, scale: 2 }).notNull(),
+  status: text("status", { enum: crmLoanStatus }).notNull(),
+  disbursementEntryId: text("disbursement_entry_id"),
+  closedAt: timestamp("closed_at", { mode: "string" }),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
   notes: text("notes"),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // One EMI instalment. No DB-level unique on (loanId, installmentNumber) on
 // purpose — see loans.ts's recordLoanRepayment comment: the "already has a
 // posted repayment" check runs in application code inside the same
 // transaction as the insert, so a cancelled instalment number can be repaid.
-export const crmLoanRepayments = crmSchema.table("LoanRepayment", {
+export const crmLoanRepayments = pgTable("crm_loan_repayments", {
   id: text("id").primaryKey(),
-  loanId: text("loanId").notNull(),
-  installmentNumber: integer("installmentNumber").notNull(),
-  paidDate: timestamp("paidDate", { mode: "string" }).notNull(),
-  totalPaid: numeric("totalPaid", { precision: 14, scale: 2 }).notNull(),
-  principalPortion: numeric("principalPortion", { precision: 14, scale: 2 }).notNull(),
-  interestPortion: numeric("interestPortion", { precision: 14, scale: 2 }).notNull(),
-  paidFromAccountId: text("paidFromAccountId").notNull(),
-  postedEntryId: text("postedEntryId"),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  loanId: text("loan_id").notNull(),
+  installmentNumber: integer("installment_number").notNull(),
+  paidDate: timestamp("paid_date", { mode: "string" }).notNull(),
+  totalPaid: numeric("total_paid", { precision: 14, scale: 2 }).notNull(),
+  principalPortion: numeric("principal_portion", { precision: 14, scale: 2 }).notNull(),
+  interestPortion: numeric("interest_portion", { precision: 14, scale: 2 }).notNull(),
+  paidFromAccountId: text("paid_from_account_id").notNull(),
+  postedEntryId: text("posted_entry_id"),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // Everything on a loan that isn't the disbursement or an EMI: a processing
 // fee / ad-hoc charge (never touches the loan balance) or a TOP_UP
 // (increases the balance exactly like the original disbursement).
-export const crmLoanTransactions = crmSchema.table("LoanTransaction", {
+export const crmLoanTransactions = pgTable("crm_loan_transactions", {
   id: text("id").primaryKey(),
-  loanId: text("loanId").notNull(),
-  type: crmLoanTransactionType("type").notNull(),
-  txnDate: timestamp("txnDate", { mode: "string" }).notNull(),
+  loanId: text("loan_id").notNull(),
+  type: text("type", { enum: crmLoanTransactionType }).notNull(),
+  txnDate: timestamp("txn_date", { mode: "string" }).notNull(),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
-  accountId: text("accountId").notNull(),
+  accountId: text("account_id").notNull(),
   notes: text("notes"),
-  postedEntryId: text("postedEntryId"),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  postedEntryId: text("posted_entry_id"),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // The fixed-asset register: a SUB-LEDGER against the shared category
 // accounts (1210/1220/1230) and the contra account 1290 — the opposite end
 // of the sub-ledger-vs-account axis from loans (one LedgerAccount per loan,
 // but many FixedAsset rows share one category account).
-export const crmFixedAssets = crmSchema.table("FixedAsset", {
+export const crmFixedAssets = pgTable("crm_fixed_assets", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
-  assetAccountId: text("assetAccountId").notNull(),
-  purchaseDate: timestamp("purchaseDate", { mode: "string" }).notNull(),
+  assetAccountId: text("asset_account_id").notNull(),
+  purchaseDate: timestamp("purchase_date", { mode: "string" }).notNull(),
   cost: numeric("cost", { precision: 14, scale: 2 }).notNull(),
-  depreciationRatePercent: numeric("depreciationRatePercent", { precision: 6, scale: 3 }).notNull(),
-  salvageValue: numeric("salvageValue", { precision: 14, scale: 2 }).notNull(),
-  paidFromAccountId: text("paidFromAccountId"),
-  sourcePurchaseInvoiceId: text("sourcePurchaseInvoiceId"),
-  status: crmFixedAssetStatus("status").notNull(),
-  postedEntryId: text("postedEntryId"),
-  disposalDate: timestamp("disposalDate", { mode: "string" }),
-  disposalProceeds: numeric("disposalProceeds", { precision: 14, scale: 2 }),
-  disposalEntryId: text("disposalEntryId"),
-  disposalNotes: text("disposalNotes"),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  depreciationRatePercent: numeric("depreciation_rate_percent", { precision: 6, scale: 3 }).notNull(),
+  salvageValue: numeric("salvage_value", { precision: 14, scale: 2 }).notNull(),
+  paidFromAccountId: text("paid_from_account_id"),
+  sourcePurchaseInvoiceId: text("source_purchase_invoice_id"),
+  status: text("status", { enum: crmFixedAssetStatus }).notNull(),
+  postedEntryId: text("posted_entry_id"),
+  disposalDate: timestamp("disposal_date", { mode: "string" }),
+  disposalProceeds: numeric("disposal_proceeds", { precision: 14, scale: 2 }),
+  disposalEntryId: text("disposal_entry_id"),
+  disposalNotes: text("disposal_notes"),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // One financial year's WDV charge for one asset. No DB-level unique on
 // (fixedAssetId, financialYear) on purpose — see fixed-assets.ts's
 // postDepreciation comment, same reasoning as LoanRepayment above.
-export const crmDepreciationEntries = crmSchema.table("DepreciationEntry", {
+export const crmDepreciationEntries = pgTable("crm_depreciation_entries", {
   id: text("id").primaryKey(),
-  fixedAssetId: text("fixedAssetId").notNull(),
-  financialYear: integer("financialYear").notNull(),
-  openingWdv: numeric("openingWdv", { precision: 14, scale: 2 }).notNull(),
+  fixedAssetId: text("fixed_asset_id").notNull(),
+  financialYear: integer("financial_year").notNull(),
+  openingWdv: numeric("opening_wdv", { precision: 14, scale: 2 }).notNull(),
   amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
-  closingWdv: numeric("closingWdv", { precision: 14, scale: 2 }).notNull(),
-  postedEntryId: text("postedEntryId"),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
+  closingWdv: numeric("closing_wdv", { precision: 14, scale: 2 }).notNull(),
+  postedEntryId: text("posted_entry_id"),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
 });
 
 // Periodic closing-stock valuation. One per FinancialPeriod (unique on
 // periodId) — posting it reverses the immediately preceding period's
 // valuation (opening stock) and posts this period's own closing value.
-export const crmStockValuations = crmSchema.table("StockValuation", {
+export const crmStockValuations = pgTable("crm_stock_valuations", {
   id: text("id").primaryKey(),
-  companyId: text("companyId").notNull(),
-  periodId: text("periodId").notNull(),
-  valuationDate: timestamp("valuationDate", { mode: "string" }).notNull(),
-  totalValue: numeric("totalValue", { precision: 14, scale: 2 }).notNull(),
+  companyId: text("company_id").notNull(),
+  periodId: text("period_id").notNull(),
+  valuationDate: timestamp("valuation_date", { mode: "string" }).notNull(),
+  totalValue: numeric("total_value", { precision: 14, scale: 2 }).notNull(),
   notes: text("notes"),
-  status: crmStockValuationStatus("status").notNull(),
-  postedEntryId: text("postedEntryId"),
-  postedAt: timestamp("postedAt", { mode: "string" }),
-  cancelledAt: timestamp("cancelledAt", { mode: "string" }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  status: text("status", { enum: crmStockValuationStatus }).notNull(),
+  postedEntryId: text("posted_entry_id"),
+  postedAt: timestamp("posted_at", { mode: "string" }),
+  cancelledAt: timestamp("cancelled_at", { mode: "string" }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });
 
 // One product's line within a valuation. costSource is a plain text column
 // live ("WEIGHTED_AVERAGE" | "MANUAL" in app code), not a Postgres enum —
 // confirmed by introspection, unlike every status column above.
-export const crmStockValuationLines = crmSchema.table("StockValuationLine", {
+export const crmStockValuationLines = pgTable("crm_stock_valuation_lines", {
   id: text("id").primaryKey(),
-  valuationId: text("valuationId").notNull(),
-  productId: text("productId").notNull(),
-  quantityOnHand: numeric("quantityOnHand", { precision: 12, scale: 2 }).notNull(),
-  unitCost: numeric("unitCost", { precision: 14, scale: 4 }).notNull(),
-  costSource: text("costSource").notNull(),
+  valuationId: text("valuation_id").notNull(),
+  productId: text("product_id").notNull(),
+  quantityOnHand: numeric("quantity_on_hand", { precision: 12, scale: 2 }).notNull(),
+  unitCost: numeric("unit_cost", { precision: 14, scale: 4 }).notNull(),
+  costSource: text("cost_source").notNull(),
   value: numeric("value", { precision: 14, scale: 2 }).notNull(),
 });
 
@@ -1317,15 +1320,15 @@ export const crmStockValuationLines = crmSchema.table("StockValuationLine", {
 // own app created it via Prisma migrate before the Phase 2 schema move, same
 // situation as the Phase 4e tables. `columns`/`transactionTypes` are
 // Postgres text[], Prisma's String[] mapping.
-export const crmCustomReportDefinitions = crmSchema.table("CustomReportDefinition", {
+export const crmCustomReportDefinitions = pgTable("crm_custom_report_definitions", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   columns: text("columns").array().notNull(),
-  transactionTypes: text("transactionTypes").array().notNull(),
-  partyContains: text("partyContains"),
-  minAmount: numeric("minAmount", { precision: 14, scale: 2 }),
-  maxAmount: numeric("maxAmount", { precision: 14, scale: 2 }),
-  createdById: text("createdById").notNull(),
-  createdAt: timestamp("createdAt", { mode: "string" }).notNull(),
-  updatedAt: timestamp("updatedAt", { mode: "string" }).notNull(),
+  transactionTypes: text("transaction_types").array().notNull(),
+  partyContains: text("party_contains"),
+  minAmount: numeric("min_amount", { precision: 14, scale: 2 }),
+  maxAmount: numeric("max_amount", { precision: 14, scale: 2 }),
+  createdById: text("created_by_id").notNull(),
+  createdAt: timestamp("created_at", { mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string" }).notNull(),
 });

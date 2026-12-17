@@ -34,7 +34,7 @@ import { add, isNegative, isZero, money, round, toAmountString, type MoneyInput 
  */
 
 type JournalSourceType = (typeof crmJournalEntries.sourceType)["enumValues"][number];
-type PartyType = (typeof crmPartyType.enumValues)[number];
+type PartyType = (typeof crmPartyType)[number];
 
 export type PostingLine = {
   /** Either a concrete account id, or a mapping key to resolve. Exactly one. */
