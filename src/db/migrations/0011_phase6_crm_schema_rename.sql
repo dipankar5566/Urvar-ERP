@@ -3,15 +3,22 @@
 -- then drop the crm schema. THIS IS NOT YET APPLIED TO THE LIVE DATABASE.
 -- It depends on: (a) phase3-sales (Phases 3-5) merged to main and deployed,
 -- (b) the CRM app (D:\urvar-crm) stopped and crm.urvarindia.com repointed,
--- (c) crm."AuditLog" rows copied into audit_log via its own script (its
---     userId/entityId are CRM-only text-cuid refs, not this table's shape)
--- and crm."AuditLog" dropped, BEFORE running this file — it does not touch
--- AuditLog at all. Apply directly (drizzle-kit migrate doesn't work here —
--- see AGENTS.md); split on the usual statement-breakpoint marker between
--- each "--" comment line below (not spelled out literally here on purpose,
--- so this sentence can't be mistaken for one of the markers itself).
--- Rehearsed clean against a disposable scratch clone 2026-12-17 (see commit
--- message for the full rehearsal record).
+-- (c) migration 0012 applied, then scripts/phase6-copy-auditlog.mjs run —
+--     it copies crm."AuditLog" rows into audit_log (its userId/entityId are
+--     CRM-only text-cuid refs, not this table's shape) AND drops
+--     crm."AuditLog" itself once every row is verified copied. This file
+--     does NOT touch AuditLog at all — its own closing DROP SCHEMA crm
+--     fails with "other objects depend on it" if that script hasn't been
+--     run first; confirmed by an actual rehearsal run hitting exactly that
+--     error, which is what caught this ordering requirement needing to be
+--     spelled out here precisely rather than left implicit. Apply directly
+--     (drizzle-kit migrate doesn't work here — see AGENTS.md); split on the
+--     usual statement-breakpoint marker between each "--" comment line
+--     below (not spelled out literally here on purpose, so this sentence
+--     can't be mistaken for one of the markers itself).
+-- Rehearsed against a disposable scratch clone, 2026-12-17 (see commit
+-- history for the full rehearsal record, including this file's own
+-- AuditLog-ordering fix).
 
 -- Better-auth / Prisma internals: CRM's own login system is retired with
 -- CRM itself. ERP has always had its own separate users table and never

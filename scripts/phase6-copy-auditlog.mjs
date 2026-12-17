@@ -1,8 +1,13 @@
 // Phase 6 (unification roadmap) step 4: copy crm."AuditLog" rows into ERP's
-// own audit_log before crm."AuditLog" is dropped by migration
-// 0011_phase6_crm_schema_rename.sql (which does NOT touch AuditLog itself —
-// this script must run first). Requires migration
-// 0012_phase6_audit_log_crm_import.sql already applied.
+// own audit_log, then drop crm."AuditLog" itself — the last table standing
+// in schema crm once migration 0011_phase6_crm_schema_rename.sql has moved
+// everything else out, so this script's own drop is what finally lets 0011's
+// closing `DROP SCHEMA crm` succeed (0011 does NOT touch AuditLog at all;
+// earlier drafts of this comment and 0011's header wrongly implied the other
+// one dropped it — a real gap a rehearsal run caught: `DROP SCHEMA crm`
+// failed with "table crm.\"AuditLog\" depends on schema crm" when nothing
+// had actually dropped the table). Run this script BEFORE 0011. Requires
+// migration 0012_phase6_audit_log_crm_import.sql already applied.
 //
 // CRM's AuditLog.userId/entityId are CRM-only text cuids, not ERP's integer
 // users.id/audit_log.entity_id — incompatible shapes, not just different
@@ -15,7 +20,9 @@
 // become the existing before/after text columns via JSON.stringify.
 //
 // Idempotent: crm_audit_log_id is unique, so ON CONFLICT DO NOTHING makes a
-// re-run a no-op for rows already copied.
+// re-run a no-op for rows already copied; the DROP TABLE only runs once
+// every source row has a matching audit_log row, so a partial failure never
+// leaves AuditLog dropped with rows un-copied.
 import "dotenv/config";
 import { Client } from "pg";
 
@@ -63,6 +70,16 @@ try {
       `! ${unmappedUsers.size} distinct CRM user id(s) had no matching ERP user (actor_id left NULL): ${[...unmappedUsers].join(", ")}`
     );
   }
+
+  const { rows: countRows } = await db.query(
+    `SELECT count(*)::int AS n FROM audit_log WHERE crm_audit_log_id = ANY($1)`,
+    [rows.map((r) => r.id)]
+  );
+  if (countRows[0].n !== rows.length) {
+    throw new Error(`Refusing to drop crm."AuditLog": expected ${rows.length} copied rows, found ${countRows[0].n}.`);
+  }
+  await db.query(`DROP TABLE crm."AuditLog"`);
+  console.log(`Verified all ${rows.length} row(s) copied — dropped crm."AuditLog".`);
 } finally {
   await db.end();
 }

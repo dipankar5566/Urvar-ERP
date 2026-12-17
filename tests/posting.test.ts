@@ -3,7 +3,7 @@
 // numeric users.id, for writeAudit()) — see lib/accounting/posting.ts's
 // header comment for why ERP has two id spaces where CRM had one.
 import { describe, it, expect } from "vitest";
-import { and, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte } from "drizzle-orm";
 import type { Tx } from "@/db";
 import { crmAccountMappings, crmJournalEntries, crmJournalLines, crmFinancialPeriods } from "@/db/crm-schema";
 import { auditLog } from "@/db/schema";
@@ -384,7 +384,13 @@ describe("audit trail", () => {
         tx
       );
 
-      const audit = (await tx.select().from(auditLog).where(eq(auditLog.action, "accounting.post")))[0];
+      // A fresh clone of live production can already have an older real
+      // "accounting.post" audit row (found via the Phase 6 rehearsal: a
+      // clone taken 2026-12-17 had one, while the long-standing
+      // urvar_erp_test fixture had none) — order by id desc so the row this
+      // transaction just inserted (always the highest serial id) wins,
+      // rather than relying on an unordered SELECT's incidental row order.
+      const audit = (await tx.select().from(auditLog).where(eq(auditLog.action, "accounting.post")).orderBy(desc(auditLog.id)))[0];
       expect(audit).not.toBeUndefined();
       const after = JSON.parse(audit!.after as string) as Record<string, unknown>;
       expect(after.entryId).toBe(result.entryId);
