@@ -1,11 +1,13 @@
 import Image from "next/image";
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { getSessionUser } from "@/lib/session";
+import { hostLandingPage } from "@/lib/host-landing";
 import { LoginForm } from "./login-form";
 
 export default async function LoginPage() {
   const user = await getSessionUser();
-  if (user) redirect("/dashboard");
+  if (user) redirect(hostLandingPage((await headers()).get("host") ?? ""));
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/40 p-4">

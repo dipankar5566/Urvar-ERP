@@ -1,11 +1,13 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { z } from "zod";
 import { hashPassword, verifyPassword } from "@/lib/password";
+import { hostLandingPage } from "@/lib/host-landing";
 import { createSession, destroySession, requireUser } from "@/lib/session";
 import { writeAudit } from "@/lib/ledger";
 import type { ActionResult } from "@/modules/masters/actions";
@@ -24,7 +26,8 @@ export async function login(_prev: { error?: string } | undefined, formData: For
   }
 
   await createSession(user.id);
-  redirect("/dashboard");
+  const host = (await headers()).get("host") ?? "";
+  redirect(hostLandingPage(host));
 }
 
 export async function logout() {

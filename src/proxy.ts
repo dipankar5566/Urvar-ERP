@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { hostLandingPage } from "@/lib/host-landing";
 
 const SESSION_COOKIE = "urvar_session";
 const PUBLIC_PATHS = ["/login"];
@@ -21,13 +22,12 @@ export function proxy(request: NextRequest) {
   }
 
   if (pathname === "/") {
-    // hr.urvarindia.com used to be the standalone urvar-hr app (Phase 1 cutover); the tunnel
-    // now points it at this app, so its root goes to /hr instead of the normal /dashboard.
-    // crm.urvarindia.com used to be the standalone urvar-crm app (Phase 6 cutover), now
-    // retired the same way — its root goes to /sales, CRM's closest equivalent home page.
+    // hr.urvarindia.com and crm.urvarindia.com used to be the standalone urvar-hr/urvar-crm
+    // apps (Phase 1 / Phase 6 cutovers); the tunnel now points both at this app, so their root
+    // goes to that app's closest equivalent page instead of the normal /dashboard. Shared with
+    // the post-login redirect in modules/auth/actions.ts — see hostLandingPage()'s own comment.
     const host = request.headers.get("host") ?? "";
-    const target = host.startsWith("hr.") ? "/hr" : host.startsWith("crm.") ? "/sales" : "/dashboard";
-    return NextResponse.redirect(new URL(target, request.url));
+    return NextResponse.redirect(new URL(hostLandingPage(host), request.url));
   }
 
   return NextResponse.next();
