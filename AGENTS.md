@@ -78,6 +78,12 @@ further) are in `C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.m
   in the leave summary. `/api/hr/export?report=…` downloads each as .xlsx; no `report` keeps the
   legacy two-sheet `?month=` workbook. The register opts into an A4-landscape named print page
   (`.hr-register` in `globals.css`) so portrait payslips/contracts are unaffected.
+  The shared `MonthPicker` (`src/app/(app)/hr/hr-shared.tsx`; used by reports, the employee
+  attendance tab and Payments) keeps the picked month in local state and only navigates on a
+  complete `YYYY-MM` (year ≥ 2000, ≤ `max`), inside `useTransition`, with ‹ › step buttons. A purely
+  controlled `<input type="month" value={urlParam}>` snaps back to the current month while the
+  server re-renders and fires on partial years, which made old months look unreachable — don't
+  revert it to that. No month is blocked server-side; attendance data starts 2026-05.
   **Attendance, leaves and exits** (Release 4, migration 0015): `employees.status` (active|exited) is
   a label; the *rules* key off `employees.exit_date` — attendance lists, `loadMonthContext` (payroll,
   registers), `employeeDays` (`employed` is false after the exit date, so the exit month prorates for

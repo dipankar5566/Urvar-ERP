@@ -4,6 +4,7 @@
 
 import { useState, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -93,19 +94,47 @@ export function useSetSearchParam() {
   };
 }
 
+const MONTH_VALUE_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
+
+function shiftMonth(month: string, delta: number): string {
+  const [y, m] = month.split("-").map(Number);
+  const idx = y * 12 + (m - 1) + delta;
+  return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, "0")}`;
+}
+
+// Keeps the typed/picked value locally so the field doesn't snap back while the
+// server re-renders, and only navigates once the value is a complete month.
 export function MonthPicker({ id, value, param = "month", label = "Month", max }: { id: string; value: string; param?: string; label?: string; max?: string }) {
   const setParam = useSetSearchParam();
+  const [draft, setDraft] = useState(value);
+  const [seen, setSeen] = useState(value);
+  const [pending, startTransition] = useTransition();
+  if (seen !== value) {
+    setSeen(value);
+    setDraft(value);
+  }
+
+  const valid = (v: string) => {
+    const match = MONTH_VALUE_RE.exec(v);
+    return !!match && Number(match[1]) >= 2000 && (!max || v <= max);
+  };
+  const go = (v: string) => {
+    setDraft(v);
+    if (valid(v) && v !== value) startTransition(() => setParam({ [param]: v }));
+  };
+  const base = valid(draft) ? draft : value;
+
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2" aria-busy={pending}>
       <Label htmlFor={id}>{label}</Label>
-      <Input
-        id={id}
-        type="month"
-        className="w-40"
-        value={value}
-        max={max}
-        onChange={(e) => e.target.value && setParam({ [param]: e.target.value })}
-      />
+      <Button type="button" variant="outline" size="icon-sm" aria-label="Previous month" onClick={() => go(shiftMonth(base, -1))}>
+        <ChevronLeft className="h-4 w-4" />
+      </Button>
+      <Input id={id} type="month" className="w-40" value={draft} max={max} onChange={(e) => go(e.target.value)} />
+      <Button type="button" variant="outline" size="icon-sm" aria-label="Next month" disabled={!!max && base >= max} onClick={() => go(shiftMonth(base, 1))}>
+        <ChevronRight className="h-4 w-4" />
+      </Button>
+      {pending && <span className="text-xs text-muted-foreground">Loading…</span>}
     </div>
   );
 }
