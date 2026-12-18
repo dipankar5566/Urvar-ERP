@@ -185,7 +185,7 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
   const sidebar = (
     <div className="flex h-full min-h-0 flex-col text-sidebar-foreground">
       <div className="flex shrink-0 items-center gap-2 px-4 py-5">
-        <Image src="/urvar-mark.png" alt="" width={28} height={29} className="h-7 w-auto shrink-0" />
+        <Image src="/urvar-mark.png" alt="" width={28} height={29} className="h-8 w-auto shrink-0 rounded-md bg-white p-1" />
         <div>
           <div className="font-heading text-sm font-semibold leading-none text-white">Urvar ERP</div>
           <div className="mt-0.5 text-xs text-sidebar-foreground/70">Tantipara Plant</div>
@@ -293,7 +293,7 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
           <Button variant="ghost" size="icon" className="text-white hover:bg-sidebar-accent hover:text-white" onClick={() => setMobileOpen(true)} aria-label="Menu">
             <Menu className="h-5 w-5" />
           </Button>
-          <Image src="/urvar-mark.png" alt="" width={22} height={23} className="h-[22px] w-auto" />
+          <Image src="/urvar-mark.png" alt="" width={22} height={23} className="h-7 w-auto rounded-md bg-white p-1" />
           <span className="font-heading text-sm font-semibold">Urvar ERP</span>
         </header>
         <main className="flex-1 p-4 md:p-6">{children}</main>
