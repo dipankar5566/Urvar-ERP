@@ -171,10 +171,10 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
       href={item.href}
       aria-current={item.href === active ? "page" : undefined}
       className={cn(
-        "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+        "flex h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors",
         item.href === active
           ? "bg-sidebar-accent text-sidebar-accent-foreground"
-          : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+          : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground"
       )}
     >
       <item.icon className="h-4 w-4" />
@@ -183,12 +183,12 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
   );
 
   const sidebar = (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col text-sidebar-foreground">
       <div className="flex shrink-0 items-center gap-2 px-4 py-5">
         <Image src="/urvar-mark.png" alt="" width={28} height={29} className="h-7 w-auto shrink-0" />
         <div>
-          <div className="text-sm font-semibold leading-none">Urvar ERP</div>
-          <div className="mt-0.5 text-xs text-muted-foreground">Tantipara Plant</div>
+          <div className="font-heading text-sm font-semibold leading-none text-white">Urvar ERP</div>
+          <div className="mt-0.5 text-xs text-sidebar-foreground/70">Tantipara Plant</div>
         </div>
       </div>
       {/* The nav is its own scroll container: with 37 links the footer (Change
@@ -208,7 +208,7 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
                     type="button"
                     aria-expanded={open}
                     onClick={() => setToggled((t) => ({ ...t, [g]: !open }))}
-                    className="flex w-full items-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground hover:text-sidebar-foreground"
+                    className="flex w-full items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium uppercase tracking-[0.5px] text-sidebar-foreground/70 hover:text-sidebar-accent-foreground"
                   >
                     <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-90")} />
                     {g}
@@ -223,12 +223,13 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
       <div className="shrink-0 border-t border-sidebar-border px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <div className="mb-2 flex items-center justify-between">
           <div>
-            <div className="text-sm font-medium">{user.name}</div>
-            <div className="text-xs text-muted-foreground">{ROLE_LABELS[user.role]}</div>
+            <div className="text-sm font-medium text-white">{user.name}</div>
+            <div className="text-xs text-sidebar-foreground/70">{ROLE_LABELS[user.role]}</div>
           </div>
           <Button
             variant="ghost"
             size="icon"
+            className="text-sidebar-foreground hover:bg-sidebar-accent hover:text-white"
             onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
             aria-label="Toggle theme"
           >
@@ -241,7 +242,7 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
           action={changeOwnPassword}
           submitLabel="Change password"
           trigger={
-            <Button variant="ghost" size="sm" className="mb-1 w-full">
+            <Button variant="ghost" size="sm" className="mb-1 w-full text-sidebar-foreground hover:bg-sidebar-accent hover:text-white">
               <KeyRound className="mr-2 h-3.5 w-3.5" />
               Change password
             </Button>
@@ -261,7 +262,7 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
           </div>
         </FormDialog>
         <form action={logout}>
-          <Button variant="outline" size="sm" className="w-full" type="submit">
+          <Button variant="outline" size="sm" className="w-full border-sidebar-foreground/40 text-sidebar-foreground hover:bg-sidebar-accent hover:text-white" type="submit">
             <LogOut className="mr-2 h-3.5 w-3.5" />
             Sign out
           </Button>
@@ -288,12 +289,12 @@ export function AppShell({ user, children }: { user: SessionUser; children: Reac
       </Sheet>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-3 border-b bg-background/95 px-4 backdrop-blur box-content pt-[env(safe-area-inset-top)] md:hidden print:hidden">
-          <Button variant="ghost" size="icon" onClick={() => setMobileOpen(true)} aria-label="Menu">
+        <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-3 border-b border-sidebar-border bg-sidebar px-4 text-white box-content pt-[env(safe-area-inset-top)] md:hidden print:hidden">
+          <Button variant="ghost" size="icon" className="text-white hover:bg-sidebar-accent hover:text-white" onClick={() => setMobileOpen(true)} aria-label="Menu">
             <Menu className="h-5 w-5" />
           </Button>
           <Image src="/urvar-mark.png" alt="" width={22} height={23} className="h-[22px] w-auto" />
-          <span className="text-sm font-semibold">Urvar ERP</span>
+          <span className="font-heading text-sm font-semibold">Urvar ERP</span>
         </header>
         <main className="flex-1 p-4 md:p-6">{children}</main>
       </div>
