@@ -706,3 +706,18 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   survived it only because live lacked the new table (the INSERT failed inside its transaction).
 - HR clone recipe (dump → restore → apply 0013 → backfill → `verifybot` admin, password only in
   child env) lived in a scratchpad `hr-clone.mjs`; copy its shape for the next HR release.
+
+## Gotchas found verifying HR redesign Release 2 (salary advances)
+
+- **A migration header comment must not contain the literal breakpoint token** (the arrow-prefixed
+  "statement-breakpoint" marker): the apply-by-hand split on it cuts the comment in half and the
+  first "statement" becomes garbage (`CREATE TABLE IF NOT EXISTS ""` syntax error).
+- **Payments page has two tables containing the employee name** (Salary advances card and Payroll
+  sheet). Scope row locators to the card: `[data-slot=card]` filtered by its heading text, then `tr`.
+- **Base UI "uncontrolled default value changed" console warning** when a dialog's `defaultValue`
+  Input/Textarea is reused for another record: give it a `key` tied to the value. Fail runs on
+  "Base UI" messages (see above) so this surfaces.
+- **Oversized-advance refusal is checked twice**: the UI disables submit, so to test the server
+  guard remove the `disabled` attribute in the page and click. `hr-release2-verify.mjs` is the reference.
+- After a run: drop the clone, kill port 3011, `rm -rf .next-verify`, and
+  `git checkout -- tsconfig.json` (next dev rewrites it).

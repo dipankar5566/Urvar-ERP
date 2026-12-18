@@ -63,6 +63,13 @@ further) are in `C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.m
   paid off with `payBalance`; mistakes are voided (`voidInstalment`), never deleted. The UI is
   split into sub-pages (`/hr`, `/hr/employees[/id]`, `/hr/attendance`, `/hr/leaves`,
   `/hr/payments`, `/hr/reports`, `/hr/settings`); list screens never decrypt PII.
+  **Salary advances** (Release 2, migration 0014, table `salary_advances`): an advance is "open"
+  while it is not voided and `recovered_payment_id` is null. `recordSalary` takes `advanceIds` and
+  recovers them in its `atomic()`; `salary_payments.net_salary` is stored AFTER recovery
+  (`max(0, gross + phone − deductions − advanceRecovered)`) while `SalaryComputation.netSalary`
+  stays pre-advance, so any drift check compares `net + advance_recovered` with the computed
+  figure. Recovered advances can't be voided; deleting a salary record releases its advances
+  (audit `before.releasedAdvanceIds`); an employee with advances can't be deleted.
 - **Both former standalone apps' domains now serve this app.** `hr.urvarindia.com` and
   `crm.urvarindia.com` are Cloudflare tunnels pointing at this app's own port 3001 (see
   Deployment reality below); `src/proxy.ts` plus the shared `src/lib/host-landing.ts` helper
@@ -413,7 +420,8 @@ src/
       masters/                  # products, items, formulas, workflows, warehouses+zones, vendors, users
       hr/                       # admin-only sub-pages: overview, employees (+ [id] profile/
                                  # attendance/leaves/payments), attendance, leaves, payments
-                                 # (outstanding, payroll sheet, instalment ledger), reports,
+                                 # (outstanding, payroll sheet, instalment ledger, salary advances),
+                                 # reports,
                                  # settings; contracts/payslips (print CSS)
       sales/                    # leads + pipeline board (@dnd-kit), admin-only ("sales" capability)
       customers/                # customer master, map pin (Leaflet/OSM)
