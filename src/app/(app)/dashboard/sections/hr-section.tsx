@@ -14,26 +14,26 @@ export async function HrSection({ period, role }: { period: Period; role: Role }
     <section className="space-y-3">
       <SectionHeading title="HR" href="/hr" linkLabel="HR" />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <KpiCard label="Headcount" value={fmtQty(kpis.headcount)} hint="employees" href="/hr" />
+        <KpiCard label="Headcount" value={fmtQty(kpis.headcount)} hint="employees" href="/hr/employees" />
         <KpiCard
           label="Present today"
           value={fmtQty(kpis.presentToday)}
           hint={`${fmtQty(kpis.absentToday)} absent · ${fmtQty(kpis.onLeaveToday)} on leave`}
-          href="/hr?tab=attendance"
+          href="/hr/attendance"
         />
         <KpiCard
           label="Pending leave requests"
           value={fmtQty(kpis.pendingLeaveRequests)}
           tone={kpis.pendingLeaveRequests > 0 ? "warning" : "default"}
           hint="awaiting approval"
-          href="/hr?tab=leaves"
+          href="/hr/leaves"
         />
         <KpiCard
           label="Salary dues"
           value={fmtMoney(kpis.salaryDues)}
           tone={kpis.salaryDuesOverdueCount > 0 ? "danger" : "default"}
           hint={`${fmtQty(kpis.salaryDuesOverdueCount)} overdue`}
-          href="/hr?tab=payroll"
+          href="/hr/payments"
         />
       </div>
       <p className="text-xs text-muted-foreground">

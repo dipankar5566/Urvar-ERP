@@ -6,9 +6,9 @@
 // count(*): employees has no active/terminated flag yet (Phase 1 HR never
 // added one), so every row is a current employee. No PII (Aadhaar/PAN/bank)
 // is read anywhere in this file.
-import { and, eq, gte, lte, sql } from "drizzle-orm";
+import { and, eq, gte, isNull, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { attendance, employees, holidays, leaves, salaryPayments } from "@/db/schema";
+import { attendance, employees, holidays, leaves, salaryPayments, salaryPaymentInstalments } from "@/db/schema";
 import { effectiveStatus } from "@/modules/hr/queries";
 import type { DateSpan } from "./period";
 
@@ -31,12 +31,15 @@ export async function getHrKpis(cur: DateSpan, prev: DateSpan, today: string) {
         overdueCount: sql<string>`count(*) filter (where ${salaryPayments.balance} > 0 and ${salaryPayments.dueDate} is not null and ${salaryPayments.dueDate} < ${today})`,
       })
       .from(salaryPayments),
+    // Each instalment counts on its own paid date (a balance paid in December
+    // is December's payroll), voided ones not at all — HR redesign Release 1.
     db
       .select({
-        paidCur: sql<string>`coalesce(sum(${salaryPayments.amountPaid}) filter (where ${salaryPayments.paidDate} between ${cur.from} and ${cur.to}), 0)`,
-        paidPrev: sql<string>`coalesce(sum(${salaryPayments.amountPaid}) filter (where ${salaryPayments.paidDate} between ${prev.from} and ${prev.to}), 0)`,
+        paidCur: sql<string>`coalesce(sum(${salaryPaymentInstalments.amount}) filter (where ${salaryPaymentInstalments.paidDate} between ${cur.from} and ${cur.to}), 0)`,
+        paidPrev: sql<string>`coalesce(sum(${salaryPaymentInstalments.amount}) filter (where ${salaryPaymentInstalments.paidDate} between ${prev.from} and ${prev.to}), 0)`,
       })
-      .from(salaryPayments),
+      .from(salaryPaymentInstalments)
+      .where(isNull(salaryPaymentInstalments.voidedAt)),
   ]);
 
   const attByEmp = new Map(attendanceToday.map((a) => [a.employeeId, a]));

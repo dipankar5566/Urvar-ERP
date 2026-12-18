@@ -2,23 +2,30 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { eq, count } from "drizzle-orm";
-import { db } from "@/db";
-import { employees, attendance, leaves, holidays, salaryPayments, hrSettings } from "@/db/schema";
+import { and, eq, count, isNull, sql } from "drizzle-orm";
+import { db, type Tx } from "@/db";
+import { employees, attendance, leaves, holidays, salaryPayments, salaryPaymentInstalments, hrSettings } from "@/db/schema";
 import { requireCapability } from "@/lib/session";
 import { atomic, writeAudit } from "@/lib/ledger";
 import { encrypt } from "@/lib/crypto";
 import { localDateISO } from "@/lib/dates";
-import { computeSalaryForMonth, type SalaryComputation } from "@/modules/hr/queries";
+import { computeSalaryForMonth, getHrSettings, type SalaryComputation } from "@/modules/hr/queries";
+import { PAYMENT_MODES } from "@/modules/hr/types";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
   return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
 }
 
-// Read-only — lets the Payroll dialog recompute live as the admin changes
-// employee/month/phone-recharge, instead of only ever showing a
-// server-precomputed default.
+// Every HR sub-page (/hr, /hr/payments, /hr/employees/[id], …) reads the same
+// tables, so a write refreshes the whole /hr layout subtree.
+function revalidateHr() {
+  revalidatePath("/hr", "layout");
+}
+
+// Read-only — lets the Record Salary dialog recompute live as the admin
+// changes phone recharge, instead of only ever showing a server-precomputed
+// default.
 export async function previewSalary(
   employeeId: string,
   monthISO: string,
@@ -102,7 +109,7 @@ export async function saveEmployee(formData: FormData): Promise<ActionResult> {
       }
     });
 
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -130,7 +137,7 @@ export async function deleteEmployee(employeeId: string): Promise<ActionResult> 
         before: before ? { id: before.id, name: before.name } : undefined,
       });
     });
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -167,8 +174,8 @@ export async function markAttendance(formData: FormData): Promise<ActionResult> 
         await tx
           .select()
           .from(attendance)
-          .where(eq(attendance.employeeId, data.employeeId))
-      ).find((r) => r.date === data.date);
+          .where(and(eq(attendance.employeeId, data.employeeId), eq(attendance.date, data.date)))
+      )[0];
 
       const values = {
         employeeId: data.employeeId,
@@ -197,7 +204,7 @@ export async function markAttendance(formData: FormData): Promise<ActionResult> 
       });
     });
 
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -254,7 +261,7 @@ export async function saveLeave(formData: FormData): Promise<ActionResult> {
       }
     });
 
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -269,7 +276,7 @@ export async function deleteLeave(leaveId: number): Promise<ActionResult> {
       await tx.delete(leaves).where(eq(leaves.id, leaveId));
       await writeAudit(tx, { actorId: user.id, action: "hr.delete_leave", entity: "leaves", entityId: leaveId, before });
     });
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -291,7 +298,7 @@ export async function saveHoliday(formData: FormData): Promise<ActionResult> {
       const inserted = (await tx.insert(holidays).values(data).returning())[0];
       await writeAudit(tx, { actorId: user.id, action: "hr.create_holiday", entity: "holidays", entityId: inserted.id, after: data });
     });
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -306,110 +313,374 @@ export async function deleteHoliday(holidayId: number): Promise<ActionResult> {
       await tx.delete(holidays).where(eq(holidays.id, holidayId));
       await writeAudit(tx, { actorId: user.id, action: "hr.delete_holiday", entity: "holidays", entityId: holidayId, before });
     });
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);
   }
 }
 
-// ---------- Salary payments ----------
-// "No payment for the current month" and "one payment per employee per
-// month" are ported rules — the latter is also a DB unique constraint.
+// ---------- Salary records & instalments ----------
+// A salary record (salary_payments) is the frozen snapshot of one employee's
+// one month — computed here on the server from attendance, never taken from
+// client-sent figures. Money actually handed over lives in
+// salary_payment_instalments; amountPaid/balance/paymentType on the record
+// are cached totals refreshed by refreshPaymentTotals() in the same atomic().
+// "No salary for the current month" and "one record per employee per month"
+// are ported rules — the latter is also a DB unique constraint.
 
-const paymentSchema = z.object({
-  id: z.coerce.number().min(1).optional(),
+const MONEY_EPSILON = 0.005;
+const paymentModeSchema = z.enum(PAYMENT_MODES);
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function addDays(dateISOStr: string, days: number): string {
+  const [y, m, d] = dateISOStr.split("-").map(Number);
+  return localDateISO(new Date(y, m - 1, d + days));
+}
+
+// Recomputes a record's cached totals from its non-voided instalments. A
+// record that still owes money keeps (or gets) a due date; a settled one
+// clears it.
+async function refreshPaymentTotals(tx: Tx, paymentId: number, balanceDueDays: number) {
+  const payment = (await tx.select().from(salaryPayments).where(eq(salaryPayments.id, paymentId)))[0];
+  if (!payment) throw new Error("Salary record not found");
+  const [row] = await tx
+    .select({ paid: sql<number>`coalesce(sum(${salaryPaymentInstalments.amount}), 0)`.mapWith(Number) })
+    .from(salaryPaymentInstalments)
+    .where(and(eq(salaryPaymentInstalments.paymentId, paymentId), isNull(salaryPaymentInstalments.voidedAt)));
+  const amountPaid = round2(row?.paid ?? 0);
+  const balance = round2(Math.max(0, payment.netSalary - amountPaid));
+  const partial = balance > MONEY_EPSILON;
+  const totals = {
+    amountPaid,
+    balance: partial ? balance : 0,
+    paymentType: (partial ? "partial" : "full") as "partial" | "full",
+    dueDate: partial ? payment.dueDate ?? addDays(payment.paidDate, balanceDueDays) : null,
+  };
+  await tx.update(salaryPayments).set(totals).where(eq(salaryPayments.id, paymentId));
+  return totals;
+}
+
+function assertNotFuture(dateISOStr: string, label: string) {
+  if (dateISOStr > localDateISO()) throw new Error(`${label} cannot be in the future`);
+}
+
+const recordSalarySchema = z.object({
   employeeId: z.string().trim().min(1),
   workMonth: z.string().trim().regex(/^\d{4}-\d{2}$/, "Use YYYY-MM"),
-  paidDate: z.string().trim().min(1),
-  basicSalary: z.coerce.number().min(0),
-  leaveDays: z.coerce.number().min(0),
-  deductions: z.coerce.number().min(0),
+  paidDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date"),
   phoneRecharge: z.coerce.number().min(0).default(0),
-  grossSalary: z.coerce.number().min(0),
-  netSalary: z.coerce.number().min(0),
   amountPaid: z.coerce.number().min(0),
+  mode: paymentModeSchema.default("cash"),
+  reference: z.string().trim().optional(),
   notes: z.string().trim().optional(),
 });
 
-export async function saveSalaryPayment(formData: FormData): Promise<ActionResult> {
+export async function recordSalary(formData: FormData): Promise<ActionResult> {
   try {
     const user = await requireCapability("hr");
     const raw = Object.fromEntries(formData);
-    for (const k of ["id", "notes"]) {
+    for (const k of ["reference", "notes", "phoneRecharge"]) {
       if (raw[k] === "") delete raw[k];
     }
-    const data = paymentSchema.parse(raw);
+    const data = recordSalarySchema.parse(raw);
 
     const currentMonth = localDateISO().slice(0, 7);
     if (data.workMonth >= currentMonth) {
-      return { ok: false, error: "A payment cannot be recorded for the current or a future month" };
+      return { ok: false, error: "Salary cannot be recorded for the current or a future month" };
+    }
+    assertNotFuture(data.paidDate, "Paid date");
+
+    const [computed, settings] = await Promise.all([
+      computeSalaryForMonth(data.employeeId, data.workMonth, data.phoneRecharge),
+      getHrSettings(),
+    ]);
+    if (computed.employedDays === 0) {
+      return { ok: false, error: "This employee had not joined yet in that month" };
+    }
+    if (data.amountPaid > computed.netSalary + MONEY_EPSILON) {
+      return { ok: false, error: `Amount paid is more than the net salary (${computed.netSalary})` };
     }
 
-    const balance = Math.max(0, data.netSalary - data.amountPaid);
-    const paymentType: "full" | "partial" = data.amountPaid < data.netSalary ? "partial" : "full";
-    const dueDate = paymentType === "partial" ? addDays(data.paidDate, 3) : null;
-
-    const values = {
+    const snapshot = {
       employeeId: data.employeeId,
       workMonth: data.workMonth,
       paidDate: data.paidDate,
-      basicSalary: data.basicSalary,
-      leaveDays: data.leaveDays,
-      deductions: data.deductions,
-      phoneRecharge: data.phoneRecharge,
-      grossSalary: data.grossSalary,
-      netSalary: data.netSalary,
-      amountPaid: data.amountPaid,
-      balance,
-      dueDate,
-      paymentType,
+      basicSalary: computed.basicSalary,
+      leaveDays: computed.unpaidDays,
+      deductions: computed.deductions,
+      phoneRecharge: computed.phoneRecharge,
+      grossSalary: computed.grossSalary,
+      netSalary: computed.netSalary,
+      amountPaid: 0,
+      balance: computed.netSalary,
+      dueDate: null,
+      paymentType: "partial" as const,
       notes: data.notes ?? "",
     };
 
     await atomic(async (tx) => {
-      if (data.id) {
-        const before = (await tx.select().from(salaryPayments).where(eq(salaryPayments.id, data.id!)))[0];
-        if (!before) throw new Error("Payment not found");
-        // Keep an existing due date when editing a still-partial payment; a
-        // payment that becomes full clears it (ported rule).
+      const existing = (
         await tx
-          .update(salaryPayments)
-          .set({ ...values, dueDate: paymentType === "partial" ? before.dueDate ?? dueDate : null })
-          .where(eq(salaryPayments.id, data.id!));
-        await writeAudit(tx, { actorId: user.id, action: "hr.update_salary_payment", entity: "salary_payments", entityId: data.id, before, after: values });
-      } else {
-        const existing = (
-          await tx.select().from(salaryPayments).where(eq(salaryPayments.employeeId, data.employeeId))
-        ).find((p) => p.workMonth === data.workMonth);
-        if (existing) throw new Error(`A payment for ${data.workMonth} already exists for this employee`);
-        const inserted = (await tx.insert(salaryPayments).values({ ...values, createdBy: user.id }).returning())[0];
-        await writeAudit(tx, { actorId: user.id, action: "hr.create_salary_payment", entity: "salary_payments", entityId: inserted.id, after: values });
+          .select({ id: salaryPayments.id })
+          .from(salaryPayments)
+          .where(and(eq(salaryPayments.employeeId, data.employeeId), eq(salaryPayments.workMonth, data.workMonth)))
+      )[0];
+      if (existing) throw new Error(`Salary for ${data.workMonth} is already recorded for this employee — use Pay balance`);
+
+      const inserted = (await tx.insert(salaryPayments).values({ ...snapshot, createdBy: user.id }).returning())[0];
+      let instalmentId: number | undefined;
+      if (data.amountPaid > 0) {
+        const inst = (
+          await tx
+            .insert(salaryPaymentInstalments)
+            .values({
+              paymentId: inserted.id,
+              paidDate: data.paidDate,
+              amount: round2(data.amountPaid),
+              mode: data.mode,
+              reference: data.reference ?? "",
+              createdBy: user.id,
+            })
+            .returning()
+        )[0];
+        instalmentId = inst.id;
       }
+      const totals = await refreshPaymentTotals(tx, inserted.id, settings.balanceDueDays);
+      await writeAudit(tx, {
+        actorId: user.id,
+        action: "hr.record_salary",
+        entity: "salary_payments",
+        entityId: inserted.id,
+        after: {
+          ...snapshot,
+          ...totals,
+          firstInstalment: instalmentId ? { id: instalmentId, amount: data.amountPaid, mode: data.mode } : null,
+        },
+      });
     });
 
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);
   }
 }
 
-function addDays(dateISOStr: string, days: number): string {
-  const d = new Date(dateISOStr);
-  d.setDate(d.getDate() + days);
-  return localDateISO(d);
+const payBalanceSchema = z.object({
+  paymentId: z.coerce.number().int().min(1),
+  amount: z.coerce.number().positive("Enter an amount"),
+  paidDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date"),
+  mode: paymentModeSchema.default("cash"),
+  reference: z.string().trim().optional(),
+  notes: z.string().trim().optional(),
+});
+
+export async function payBalance(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireCapability("hr");
+    const raw = Object.fromEntries(formData);
+    for (const k of ["reference", "notes"]) {
+      if (raw[k] === "") delete raw[k];
+    }
+    const data = payBalanceSchema.parse(raw);
+    assertNotFuture(data.paidDate, "Paid date");
+    const settings = await getHrSettings();
+
+    await atomic(async (tx) => {
+      // Row lock so two concurrent "Pay balance" clicks can't both pass the
+      // balance check.
+      const payment = (
+        await tx.select().from(salaryPayments).where(eq(salaryPayments.id, data.paymentId)).for("update")
+      )[0];
+      if (!payment) throw new Error("Salary record not found");
+      if (payment.balance <= MONEY_EPSILON) throw new Error("Nothing is owed on this salary record");
+      if (data.amount > payment.balance + MONEY_EPSILON) {
+        throw new Error(`Amount is more than the balance owed (${payment.balance})`);
+      }
+      const inst = (
+        await tx
+          .insert(salaryPaymentInstalments)
+          .values({
+            paymentId: payment.id,
+            paidDate: data.paidDate,
+            amount: round2(data.amount),
+            mode: data.mode,
+            reference: data.reference ?? "",
+            notes: data.notes ?? "",
+            createdBy: user.id,
+          })
+          .returning()
+      )[0];
+      const totals = await refreshPaymentTotals(tx, payment.id, settings.balanceDueDays);
+      await writeAudit(tx, {
+        actorId: user.id,
+        action: "hr.pay_salary_balance",
+        entity: "salary_payment_instalments",
+        entityId: inst.id,
+        before: { paymentId: payment.id, amountPaid: payment.amountPaid, balance: payment.balance },
+        after: { ...inst, ...totals },
+      });
+    });
+
+    revalidateHr();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
 }
 
-export async function deleteSalaryPayment(paymentId: number): Promise<ActionResult> {
+const voidInstalmentSchema = z.object({
+  instalmentId: z.coerce.number().int().min(1),
+  reason: z.string().trim().min(3, "Give a reason"),
+});
+
+export async function voidInstalment(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireCapability("hr");
+    const data = voidInstalmentSchema.parse(Object.fromEntries(formData));
+    const settings = await getHrSettings();
+    await atomic(async (tx) => {
+      const before = (
+        await tx
+          .select()
+          .from(salaryPaymentInstalments)
+          .where(eq(salaryPaymentInstalments.id, data.instalmentId))
+          .for("update")
+      )[0];
+      if (!before) throw new Error("Payment not found");
+      if (before.voidedAt) throw new Error("This payment is already voided");
+      const voidedAt = new Date().toISOString();
+      await tx
+        .update(salaryPaymentInstalments)
+        .set({ voidedAt, voidReason: data.reason })
+        .where(eq(salaryPaymentInstalments.id, data.instalmentId));
+      const totals = await refreshPaymentTotals(tx, before.paymentId, settings.balanceDueDays);
+      await writeAudit(tx, {
+        actorId: user.id,
+        action: "hr.void_salary_instalment",
+        entity: "salary_payment_instalments",
+        entityId: before.id,
+        before,
+        after: { voidedAt, voidReason: data.reason, recordTotals: totals },
+      });
+    });
+    revalidateHr();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+const updateSalaryRecordSchema = z.object({
+  paymentId: z.coerce.number().int().min(1),
+  phoneRecharge: z.coerce.number().min(0).default(0),
+  notes: z.string().trim().optional(),
+  recalculate: z.enum(["on"]).optional(),
+});
+
+// Phone recharge / notes, and optionally re-derive the whole snapshot from
+// current attendance (e.g. attendance was corrected after salary was
+// recorded). Never lets net drop below what has already been paid.
+export async function updateSalaryRecord(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireCapability("hr");
+    const raw = Object.fromEntries(formData);
+    for (const k of ["notes", "phoneRecharge", "recalculate"]) {
+      if (raw[k] === "") delete raw[k];
+    }
+    const data = updateSalaryRecordSchema.parse(raw);
+    const settings = await getHrSettings();
+
+    await atomic(async (tx) => {
+      const before = (
+        await tx.select().from(salaryPayments).where(eq(salaryPayments.id, data.paymentId)).for("update")
+      )[0];
+      if (!before) throw new Error("Salary record not found");
+
+      let figures: {
+        basicSalary?: number;
+        leaveDays?: number;
+        deductions?: number;
+        grossSalary?: number;
+        phoneRecharge: number;
+        netSalary: number;
+      };
+      if (data.recalculate) {
+        const c = await computeSalaryForMonth(before.employeeId, before.workMonth, data.phoneRecharge);
+        figures = {
+          basicSalary: c.basicSalary,
+          leaveDays: c.unpaidDays,
+          deductions: c.deductions,
+          phoneRecharge: c.phoneRecharge,
+          grossSalary: c.grossSalary,
+          netSalary: c.netSalary,
+        };
+      } else {
+        figures = {
+          phoneRecharge: data.phoneRecharge,
+          netSalary: Math.max(0, before.grossSalary + data.phoneRecharge - before.deductions),
+        };
+      }
+      if (figures.netSalary < before.amountPaid - MONEY_EPSILON) {
+        throw new Error(
+          `New net salary (${figures.netSalary}) would be less than what has already been paid (${before.amountPaid}) — void a payment first`
+        );
+      }
+      const notes = data.notes ?? before.notes;
+      await tx
+        .update(salaryPayments)
+        .set({ ...figures, notes })
+        .where(eq(salaryPayments.id, before.id));
+      const totals = await refreshPaymentTotals(tx, before.id, settings.balanceDueDays);
+      await writeAudit(tx, {
+        actorId: user.id,
+        action: "hr.update_salary_record",
+        entity: "salary_payments",
+        entityId: before.id,
+        before,
+        after: { ...figures, notes, ...totals, recalculated: !!data.recalculate },
+      });
+    });
+
+    revalidateHr();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// Only a record with no live money against it can go — void its payments
+// first. Its voided instalment rows go with it (FK), captured in the audit.
+export async function deleteSalaryRecord(paymentId: number): Promise<ActionResult> {
   try {
     const user = await requireCapability("hr");
     await atomic(async (tx) => {
-      const before = (await tx.select().from(salaryPayments).where(eq(salaryPayments.id, paymentId)))[0];
+      const before = (
+        await tx.select().from(salaryPayments).where(eq(salaryPayments.id, paymentId)).for("update")
+      )[0];
+      if (!before) throw new Error("Salary record not found");
+      const instalments = await tx
+        .select()
+        .from(salaryPaymentInstalments)
+        .where(eq(salaryPaymentInstalments.paymentId, paymentId));
+      if (instalments.some((i) => !i.voidedAt)) {
+        throw new Error("This salary record still has payments against it — void them first");
+      }
+      await tx.delete(salaryPaymentInstalments).where(eq(salaryPaymentInstalments.paymentId, paymentId));
       await tx.delete(salaryPayments).where(eq(salaryPayments.id, paymentId));
-      await writeAudit(tx, { actorId: user.id, action: "hr.delete_salary_payment", entity: "salary_payments", entityId: paymentId, before });
+      await writeAudit(tx, {
+        actorId: user.id,
+        action: "hr.delete_salary_record",
+        entity: "salary_payments",
+        entityId: paymentId,
+        before: { ...before, voidedInstalments: instalments },
+      });
     });
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -424,6 +695,7 @@ const settingsSchema = z.object({
   signatoryName: z.string().trim().optional(),
   signatoryTitle: z.string().trim().optional(),
   perDayDenominator: z.coerce.number().int().min(1).max(31),
+  balanceDueDays: z.coerce.number().int().min(0).max(60),
 });
 
 export async function updateHrSettings(formData: FormData): Promise<ActionResult> {
@@ -444,11 +716,12 @@ export async function updateHrSettings(formData: FormData): Promise<ActionResult
           signatoryName: data.signatoryName ?? "",
           signatoryTitle: data.signatoryTitle ?? "",
           perDayDenominator: data.perDayDenominator,
+          balanceDueDays: data.balanceDueDays,
         })
         .where(eq(hrSettings.id, true));
       await writeAudit(tx, { actorId: user.id, action: "hr.update_settings", entity: "hr_settings", before, after: data });
     });
-    revalidatePath("/hr");
+    revalidateHr();
     return { ok: true };
   } catch (e) {
     return fail(e);

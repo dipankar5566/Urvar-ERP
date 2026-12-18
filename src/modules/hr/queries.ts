@@ -2,13 +2,24 @@
 // every read from attendance/leaves/holidays rows — never stored, per
 // AGENTS.md's "derived time-based status is computed on read" rule. PII
 // (Aadhaar/PAN/bank account) is decrypted here only — callers are gated by
-// requireCapability("hr") (admin-only) before any of this runs.
+// requireCapability("hr") (admin-only) before any of this runs — and only by
+// the functions that actually need it (getEmployeeDetail, payslip), never by
+// list screens.
 
-import { asc, desc, eq, gte, lte, and } from "drizzle-orm";
+import { asc, desc, eq, gte, lte, and, gt, isNull, sql, count, type SQL } from "drizzle-orm";
 import { db } from "@/db";
-import { employees, attendance, leaves, holidays, salaryPayments, hrSettings, users } from "@/db/schema";
+import {
+  employees,
+  attendance,
+  leaves,
+  holidays,
+  salaryPayments,
+  salaryPaymentInstalments,
+  hrSettings,
+  users,
+} from "@/db/schema";
 import { decrypt } from "@/lib/crypto";
-import { WEEKDAYS, type AttendanceStatus, type Shift } from "./types";
+import { WEEKDAYS, LEAVE_TYPES, type AttendanceStatus, type Shift, type PaymentMode } from "./types";
 
 function decryptOrNull(v: string | null): string | null {
   return v ? decrypt(v) : null;
@@ -20,15 +31,21 @@ export async function getHrSettings() {
   return row;
 }
 
-export async function getEmployees() {
-  const rows = await db.select().from(employees).orderBy(asc(employees.name));
-  return rows.map((e) => ({
-    ...e,
-    aadhaar: decryptOrNull(e.aadhaarEnc),
-    pan: decryptOrNull(e.panEnc),
-    bankAccount: decryptOrNull(e.bankAccountEnc),
-    bankIfsc: decryptOrNull(e.bankIfscEnc),
-  }));
+// List screens: no PII columns selected, nothing decrypted.
+export async function getEmployeeList() {
+  return db
+    .select({
+      id: employees.id,
+      userId: employees.userId,
+      name: employees.name,
+      role: employees.role,
+      weeklyOff: employees.weeklyOff,
+      basicSalary: employees.basicSalary,
+      phone: employees.phone,
+      joinDate: employees.joinDate,
+    })
+    .from(employees)
+    .orderBy(asc(employees.name));
 }
 
 export async function getEmployeeDetail(employeeId: string) {
@@ -68,68 +85,154 @@ export async function getLeaves(employeeId?: string) {
   return rows;
 }
 
-export async function getSalaryPayments(employeeId?: string) {
-  return db
-    .select({
-      id: salaryPayments.id,
-      employeeId: salaryPayments.employeeId,
-      employeeName: employees.name,
-      workMonth: salaryPayments.workMonth,
-      paidDate: salaryPayments.paidDate,
-      basicSalary: salaryPayments.basicSalary,
-      leaveDays: salaryPayments.leaveDays,
-      deductions: salaryPayments.deductions,
-      phoneRecharge: salaryPayments.phoneRecharge,
-      grossSalary: salaryPayments.grossSalary,
-      netSalary: salaryPayments.netSalary,
-      amountPaid: salaryPayments.amountPaid,
-      balance: salaryPayments.balance,
-      dueDate: salaryPayments.dueDate,
-      paymentType: salaryPayments.paymentType,
-      notes: salaryPayments.notes,
-      createdAt: salaryPayments.createdAt,
-    })
-    .from(salaryPayments)
-    .innerJoin(employees, eq(salaryPayments.employeeId, employees.id))
-    .where(employeeId ? eq(salaryPayments.employeeId, employeeId) : undefined)
-    .orderBy(desc(salaryPayments.workMonth));
-}
-
-export async function getSalaryPaymentDetail(paymentId: number) {
-  return (
-    await db
-      .select({
-        id: salaryPayments.id,
-        employeeId: salaryPayments.employeeId,
-        employeeName: employees.name,
-        employeeRole: employees.role,
-        workMonth: salaryPayments.workMonth,
-        paidDate: salaryPayments.paidDate,
-        basicSalary: salaryPayments.basicSalary,
-        leaveDays: salaryPayments.leaveDays,
-        deductions: salaryPayments.deductions,
-        phoneRecharge: salaryPayments.phoneRecharge,
-        grossSalary: salaryPayments.grossSalary,
-        netSalary: salaryPayments.netSalary,
-        amountPaid: salaryPayments.amountPaid,
-        balance: salaryPayments.balance,
-        dueDate: salaryPayments.dueDate,
-        paymentType: salaryPayments.paymentType,
-        notes: salaryPayments.notes,
-      })
-      .from(salaryPayments)
-      .innerJoin(employees, eq(salaryPayments.employeeId, employees.id))
-      .where(eq(salaryPayments.id, paymentId))
-  )[0];
+// Approved leave days used per type in a calendar year, against each type's
+// quota (LEAVE_TYPES). A leave spanning the year boundary counts in full in
+// both years — same simplification as the ported app's annual matrix.
+export async function getLeaveUsage(employeeId: string, year: string) {
+  const rows = await db
+    .select({ leaveType: leaves.leaveType, days: sql<number>`sum(${leaves.days})`.mapWith(Number) })
+    .from(leaves)
+    .where(
+      and(
+        eq(leaves.employeeId, employeeId),
+        eq(leaves.status, "approved"),
+        lte(leaves.startDate, `${year}-12-31`),
+        gte(leaves.endDate, `${year}-01-01`)
+      )
+    )
+    .groupBy(leaves.leaveType);
+  const used = new Map(rows.map((r) => [r.leaveType, r.days]));
+  return Object.entries(LEAVE_TYPES).map(([code, t]) => ({
+    code,
+    label: t.label,
+    quota: t.quotaPerYear,
+    used: used.get(code) ?? 0,
+  }));
 }
 
 export async function getActiveUsers() {
   return db.select({ id: users.id, name: users.name }).from(users).where(eq(users.active, true)).orderBy(asc(users.name));
 }
 
+// ---------- Salary payments & instalments ----------
+
+const paymentColumns = {
+  id: salaryPayments.id,
+  employeeId: salaryPayments.employeeId,
+  employeeName: employees.name,
+  workMonth: salaryPayments.workMonth,
+  paidDate: salaryPayments.paidDate,
+  basicSalary: salaryPayments.basicSalary,
+  leaveDays: salaryPayments.leaveDays,
+  deductions: salaryPayments.deductions,
+  phoneRecharge: salaryPayments.phoneRecharge,
+  grossSalary: salaryPayments.grossSalary,
+  netSalary: salaryPayments.netSalary,
+  amountPaid: salaryPayments.amountPaid,
+  balance: salaryPayments.balance,
+  dueDate: salaryPayments.dueDate,
+  paymentType: salaryPayments.paymentType,
+  notes: salaryPayments.notes,
+  createdAt: salaryPayments.createdAt,
+};
+
+export async function getSalaryPayments(filter: { employeeId?: string; workMonth?: string } = {}) {
+  const conds: SQL[] = [];
+  if (filter.employeeId) conds.push(eq(salaryPayments.employeeId, filter.employeeId));
+  if (filter.workMonth) conds.push(eq(salaryPayments.workMonth, filter.workMonth));
+  return db
+    .select(paymentColumns)
+    .from(salaryPayments)
+    .innerJoin(employees, eq(salaryPayments.employeeId, employees.id))
+    .where(conds.length ? and(...conds) : undefined)
+    .orderBy(desc(salaryPayments.workMonth), asc(employees.name));
+}
+
+// Every salary record still owing money, oldest due first. "Overdue" is not
+// selected — callers derive it from dueDate vs today (derived on read).
+export async function getOutstandingPayments() {
+  return db
+    .select(paymentColumns)
+    .from(salaryPayments)
+    .innerJoin(employees, eq(salaryPayments.employeeId, employees.id))
+    .where(gt(salaryPayments.balance, 0.004))
+    .orderBy(asc(salaryPayments.dueDate), asc(salaryPayments.workMonth));
+}
+
+export type InstalmentFilters = { employeeId?: string; workMonth?: string; mode?: PaymentMode };
+
+function instalmentWhere(f: InstalmentFilters): SQL | undefined {
+  const conds: SQL[] = [];
+  if (f.employeeId) conds.push(eq(salaryPayments.employeeId, f.employeeId));
+  if (f.workMonth) conds.push(eq(salaryPayments.workMonth, f.workMonth));
+  if (f.mode) conds.push(eq(salaryPaymentInstalments.mode, f.mode));
+  return conds.length ? and(...conds) : undefined;
+}
+
+// The payment ledger: every amount handed over (voided ones included, so the
+// history stays honest), newest first.
+export async function getInstalments(f: InstalmentFilters = {}, limit = 100) {
+  return db
+    .select({
+      id: salaryPaymentInstalments.id,
+      paymentId: salaryPaymentInstalments.paymentId,
+      employeeId: salaryPayments.employeeId,
+      employeeName: employees.name,
+      workMonth: salaryPayments.workMonth,
+      paidDate: salaryPaymentInstalments.paidDate,
+      amount: salaryPaymentInstalments.amount,
+      mode: salaryPaymentInstalments.mode,
+      reference: salaryPaymentInstalments.reference,
+      notes: salaryPaymentInstalments.notes,
+      voidedAt: salaryPaymentInstalments.voidedAt,
+      voidReason: salaryPaymentInstalments.voidReason,
+      createdAt: salaryPaymentInstalments.createdAt,
+    })
+    .from(salaryPaymentInstalments)
+    .innerJoin(salaryPayments, eq(salaryPaymentInstalments.paymentId, salaryPayments.id))
+    .innerJoin(employees, eq(salaryPayments.employeeId, employees.id))
+    .where(instalmentWhere(f))
+    .orderBy(desc(salaryPaymentInstalments.paidDate), desc(salaryPaymentInstalments.id))
+    .limit(limit);
+}
+
+export async function countInstalments(f: InstalmentFilters = {}) {
+  const [row] = await db
+    .select({ n: count() })
+    .from(salaryPaymentInstalments)
+    .innerJoin(salaryPayments, eq(salaryPaymentInstalments.paymentId, salaryPayments.id))
+    .where(instalmentWhere(f));
+  return row?.n ?? 0;
+}
+
+export async function getSalaryPaymentDetail(paymentId: number) {
+  const payment = (
+    await db
+      .select({ ...paymentColumns, employeeRole: employees.role, bankAccountEnc: employees.bankAccountEnc, bankIfscEnc: employees.bankIfscEnc })
+      .from(salaryPayments)
+      .innerJoin(employees, eq(salaryPayments.employeeId, employees.id))
+      .where(eq(salaryPayments.id, paymentId))
+  )[0];
+  if (!payment) return undefined;
+  const { bankAccountEnc, bankIfscEnc, ...rest } = payment;
+  const bankAccount = decryptOrNull(bankAccountEnc);
+  const instalments = await db
+    .select()
+    .from(salaryPaymentInstalments)
+    .where(and(eq(salaryPaymentInstalments.paymentId, paymentId), isNull(salaryPaymentInstalments.voidedAt)))
+    .orderBy(asc(salaryPaymentInstalments.paidDate), asc(salaryPaymentInstalments.id));
+  return {
+    ...rest,
+    // Payslips only ever show the last 4 digits.
+    bankAccountMasked: bankAccount ? `XXXX${bankAccount.slice(-4)}` : null,
+    bankIfsc: decryptOrNull(bankIfscEnc),
+    instalments,
+  };
+}
+
 // ---------- Derived attendance / salary (computed on read) ----------
 
-function daysInMonth(monthISO: string): number {
+export function daysInMonth(monthISO: string): number {
   const [y, m] = monthISO.split("-").map(Number);
   return new Date(y, m, 0).getDate();
 }
@@ -162,7 +265,7 @@ export function effectiveStatus(
   holidayMap: Map<string, string>,
   weeklyOff: string | null
 ): EffectiveStatus {
-  if (attendanceRow) return { kind: "marked", ...attendanceRow };
+  if (attendanceRow) return { kind: "marked", status: attendanceRow.status, shift: attendanceRow.shift, leaveType: attendanceRow.leaveType };
   const leave = approvedLeaves.find((l) => l.startDate <= iso && iso <= l.endDate);
   if (leave) return { kind: "leave", leaveType: leave.leaveType };
   const holidayName = holidayMap.get(iso);
@@ -194,7 +297,89 @@ export function unpaidWeight(eff: EffectiveStatus): number {
   return 0; // holiday, weekly_off, unmarked
 }
 
+type MonthEmployee = { id: string; name: string; basicSalary: number; joinDate: string; weeklyOff: string | null };
+type AttendanceCell = { status: AttendanceStatus; shift: Shift | null; leaveType: string | null };
+
+// One read of everything a month's attendance/salary derivation needs — for
+// a single employee or for all of them — so payroll, reports and the export
+// share one code path and the all-employee case costs four queries, not four
+// per employee.
+async function loadMonthContext(monthISO: string, employeeId?: string) {
+  const total = daysInMonth(monthISO);
+  const monthStart = dateISO(monthISO, 1);
+  const monthEnd = dateISO(monthISO, total);
+
+  const [emps, attendanceRows, leaveRows, holidayRows] = await Promise.all([
+    db
+      .select({ id: employees.id, name: employees.name, basicSalary: employees.basicSalary, joinDate: employees.joinDate, weeklyOff: employees.weeklyOff })
+      .from(employees)
+      .where(employeeId ? eq(employees.id, employeeId) : undefined)
+      .orderBy(asc(employees.name)),
+    db
+      .select({ employeeId: attendance.employeeId, date: attendance.date, status: attendance.status, shift: attendance.shift, leaveType: attendance.leaveType })
+      .from(attendance)
+      .where(
+        and(
+          gte(attendance.date, monthStart),
+          lte(attendance.date, monthEnd),
+          employeeId ? eq(attendance.employeeId, employeeId) : undefined
+        )
+      ),
+    db
+      .select({ employeeId: leaves.employeeId, startDate: leaves.startDate, endDate: leaves.endDate, leaveType: leaves.leaveType })
+      .from(leaves)
+      .where(
+        and(
+          eq(leaves.status, "approved"),
+          lte(leaves.startDate, monthEnd),
+          gte(leaves.endDate, monthStart),
+          employeeId ? eq(leaves.employeeId, employeeId) : undefined
+        )
+      ),
+    db
+      .select({ date: holidays.date, name: holidays.name })
+      .from(holidays)
+      .where(and(gte(holidays.date, monthStart), lte(holidays.date, monthEnd))),
+  ]);
+
+  const attendanceByEmp = new Map<string, Map<string, AttendanceCell>>();
+  for (const r of attendanceRows) {
+    let m = attendanceByEmp.get(r.employeeId);
+    if (!m) attendanceByEmp.set(r.employeeId, (m = new Map()));
+    m.set(r.date, r);
+  }
+  const leavesByEmp = new Map<string, { startDate: string; endDate: string; leaveType: string }[]>();
+  for (const l of leaveRows) {
+    const arr = leavesByEmp.get(l.employeeId) ?? [];
+    arr.push(l);
+    leavesByEmp.set(l.employeeId, arr);
+  }
+  const holidayMap = new Map(holidayRows.map((h) => [h.date, h.name]));
+
+  return { total, emps: emps as MonthEmployee[], attendanceByEmp, leavesByEmp, holidayMap };
+}
+
+type MonthContext = Awaited<ReturnType<typeof loadMonthContext>>;
+
+function employeeDays(ctx: MonthContext, monthISO: string, employee: MonthEmployee) {
+  const empAttendance = ctx.attendanceByEmp.get(employee.id);
+  const empLeaves = ctx.leavesByEmp.get(employee.id) ?? [];
+  const days: { date: string; employed: boolean; eff: EffectiveStatus }[] = [];
+  for (let d = 1; d <= ctx.total; d++) {
+    const iso = dateISO(monthISO, d);
+    if (iso < employee.joinDate) {
+      days.push({ date: iso, employed: false, eff: { kind: "unmarked" } });
+      continue;
+    }
+    days.push({ date: iso, employed: true, eff: effectiveStatus(iso, empAttendance?.get(iso), empLeaves, ctx.holidayMap, employee.weeklyOff) });
+  }
+  return days;
+}
+
 export type SalaryComputation = {
+  employeeId: string;
+  employeeName: string;
+  basicSalary: number;
   monthISO: string;
   daysInMonth: number;
   employedDays: number;
@@ -207,64 +392,35 @@ export type SalaryComputation = {
   netSalary: number; // floored at 0 (bug fix vs. the original app)
 };
 
-export async function computeSalaryForMonth(
-  employeeId: string,
+function computeFromContext(
+  ctx: MonthContext,
   monthISO: string,
-  phoneRecharge = 0
-): Promise<SalaryComputation> {
-  const employee = (await db.select().from(employees).where(eq(employees.id, employeeId)))[0];
-  if (!employee) throw new Error("Employee not found");
-  const settings = await getHrSettings();
-
-  const total = daysInMonth(monthISO);
-  const monthStart = dateISO(monthISO, 1);
-  const monthEnd = dateISO(monthISO, total);
-
-  const attendanceRows = await db
-    .select({ date: attendance.date, status: attendance.status, shift: attendance.shift, leaveType: attendance.leaveType })
-    .from(attendance)
-    .where(and(eq(attendance.employeeId, employeeId), gte(attendance.date, monthStart), lte(attendance.date, monthEnd)));
-  const attendanceByDate = new Map(attendanceRows.map((r) => [r.date, r]));
-
-  const approvedLeaves = await db
-    .select({ startDate: leaves.startDate, endDate: leaves.endDate, leaveType: leaves.leaveType })
-    .from(leaves)
-    .where(
-      and(
-        eq(leaves.employeeId, employeeId),
-        eq(leaves.status, "approved"),
-        lte(leaves.startDate, monthEnd),
-        gte(leaves.endDate, monthStart)
-      )
-    );
-
-  const holidayRows = await db
-    .select({ date: holidays.date, name: holidays.name })
-    .from(holidays)
-    .where(and(gte(holidays.date, monthStart), lte(holidays.date, monthEnd)));
-  const holidayMap = new Map(holidayRows.map((h) => [h.date, h.name]));
-
+  employee: MonthEmployee,
+  perDayDenominator: number,
+  phoneRecharge: number
+): SalaryComputation {
   let employedDays = 0;
   let workingDays = 0;
   let unpaidDays = 0;
-  for (let d = 1; d <= total; d++) {
-    const iso = dateISO(monthISO, d);
-    if (iso < employee.joinDate) continue; // not yet employed — skipped entirely, not even as a working day
+  for (const day of employeeDays(ctx, monthISO, employee)) {
+    if (!day.employed) continue; // not yet employed — skipped entirely, not even as a working day
     employedDays++;
-    const eff = effectiveStatus(iso, attendanceByDate.get(iso), approvedLeaves, holidayMap, employee.weeklyOff);
-    if (eff.kind !== "holiday" && eff.kind !== "weekly_off") workingDays++;
-    unpaidDays += unpaidWeight(eff);
+    if (day.eff.kind !== "holiday" && day.eff.kind !== "weekly_off") workingDays++;
+    unpaidDays += unpaidWeight(day.eff);
   }
   unpaidDays = Math.round(unpaidDays * 100) / 100;
 
-  const perDay = employee.basicSalary / settings.perDayDenominator;
+  const perDay = employee.basicSalary / perDayDenominator;
   const deductions = Math.round(unpaidDays * perDay);
-  const grossSalary = Math.round((employee.basicSalary * employedDays) / total);
+  const grossSalary = Math.round((employee.basicSalary * employedDays) / ctx.total);
   const netSalary = Math.max(0, grossSalary + phoneRecharge - deductions);
 
   return {
+    employeeId: employee.id,
+    employeeName: employee.name,
+    basicSalary: employee.basicSalary,
     monthISO,
-    daysInMonth: total,
+    daysInMonth: ctx.total,
     employedDays,
     workingDays,
     unpaidDays,
@@ -276,53 +432,79 @@ export async function computeSalaryForMonth(
   };
 }
 
-// Monthly attendance grid for the Reports tab: one row per employee, one
-// cell per day of the month, using the same effectiveStatus() precedence as
-// payroll so the two never disagree.
-export async function getAttendanceGridForMonth(monthISO: string) {
-  const total = daysInMonth(monthISO);
-  const monthStart = dateISO(monthISO, 1);
-  const monthEnd = dateISO(monthISO, total);
-  const allEmployees = await db.select().from(employees).orderBy(asc(employees.name));
+// Every employee's salary for a month in one pass. phoneByEmployee supplies
+// per-employee phone recharge (default 0).
+export async function computeSalaryForMonthAll(
+  monthISO: string,
+  phoneByEmployee: Map<string, number> = new Map()
+): Promise<SalaryComputation[]> {
+  const [ctx, settings] = await Promise.all([loadMonthContext(monthISO), getHrSettings()]);
+  return ctx.emps.map((e) => computeFromContext(ctx, monthISO, e, settings.perDayDenominator, phoneByEmployee.get(e.id) ?? 0));
+}
 
-  const attendanceRows = await db
-    .select({
-      employeeId: attendance.employeeId,
-      date: attendance.date,
-      status: attendance.status,
-      shift: attendance.shift,
-      leaveType: attendance.leaveType,
-    })
-    .from(attendance)
-    .where(and(gte(attendance.date, monthStart), lte(attendance.date, monthEnd)));
+export async function computeSalaryForMonth(
+  employeeId: string,
+  monthISO: string,
+  phoneRecharge = 0
+): Promise<SalaryComputation> {
+  const [ctx, settings] = await Promise.all([loadMonthContext(monthISO, employeeId), getHrSettings()]);
+  const employee = ctx.emps[0];
+  if (!employee) throw new Error("Employee not found");
+  return computeFromContext(ctx, monthISO, employee, settings.perDayDenominator, phoneRecharge);
+}
 
-  const leaveRows = await db
-    .select({ employeeId: leaves.employeeId, startDate: leaves.startDate, endDate: leaves.endDate, leaveType: leaves.leaveType })
-    .from(leaves)
-    .where(and(eq(leaves.status, "approved"), lte(leaves.startDate, monthEnd), gte(leaves.endDate, monthStart)));
+// Monthly attendance grid: one row per employee (or just one), one cell per
+// day of the month, using the same effectiveStatus() precedence as payroll so
+// the two never disagree. Days before the join date carry employed: false.
+export async function getAttendanceGridForMonth(monthISO: string, employeeId?: string) {
+  const ctx = await loadMonthContext(monthISO, employeeId);
+  return ctx.emps.map((employee) => ({
+    employeeId: employee.id,
+    employeeName: employee.name,
+    days: employeeDays(ctx, monthISO, employee),
+  }));
+}
 
-  const holidayRows = await db
-    .select({ date: holidays.date, name: holidays.name })
-    .from(holidays)
-    .where(and(gte(holidays.date, monthStart), lte(holidays.date, monthEnd)));
-  const holidayMap = new Map(holidayRows.map((h) => [h.date, h.name]));
-
-  return allEmployees.map((employee) => {
-    const empAttendance = new Map(attendanceRows.filter((r) => r.employeeId === employee.id).map((r) => [r.date, r]));
-    const empLeaves = leaveRows.filter((l) => l.employeeId === employee.id);
-    const days: { date: string; eff: EffectiveStatus }[] = [];
-    for (let d = 1; d <= total; d++) {
-      const iso = dateISO(monthISO, d);
-      if (iso < employee.joinDate) {
-        days.push({ date: iso, eff: { kind: "unmarked" } });
-        continue;
-      }
-      days.push({ date: iso, eff: effectiveStatus(iso, empAttendance.get(iso), empLeaves, holidayMap, employee.weeklyOff) });
-    }
-    return { employeeId: employee.id, employeeName: employee.name, days };
+// One day across every employee — the Attendance page, any date.
+export async function getAttendanceForDate(dateISOStr: string) {
+  const ctx = await loadMonthContext(dateISOStr.slice(0, 7));
+  return ctx.emps.map((employee) => {
+    const notYetJoined = dateISOStr < employee.joinDate;
+    return {
+      employeeId: employee.id,
+      employeeName: employee.name,
+      notYetJoined,
+      eff: notYetJoined
+        ? ({ kind: "unmarked" } as EffectiveStatus)
+        : effectiveStatus(
+            dateISOStr,
+            ctx.attendanceByEmp.get(employee.id)?.get(dateISOStr),
+            ctx.leavesByEmp.get(employee.id) ?? [],
+            ctx.holidayMap,
+            employee.weeklyOff
+          ),
+    };
   });
 }
 
-export type EmployeeRow = Awaited<ReturnType<typeof getEmployees>>[number];
+// The Payments page's payroll sheet: every employee's live computation for
+// a month next to whatever salary record already exists for it.
+export async function getPayrollSheet(monthISO: string) {
+  const records = await getSalaryPayments({ workMonth: monthISO });
+  const recordByEmp = new Map(records.map((r) => [r.employeeId, r]));
+  const computed = await computeSalaryForMonthAll(
+    monthISO,
+    new Map(records.map((r) => [r.employeeId, r.phoneRecharge]))
+  );
+  return computed.map((c) => ({ ...c, record: recordByEmp.get(c.employeeId) ?? null }));
+}
+
+export type EmployeeListRow = Awaited<ReturnType<typeof getEmployeeList>>[number];
+export type EmployeeDetail = NonNullable<Awaited<ReturnType<typeof getEmployeeDetail>>>;
 export type LeaveRow = Awaited<ReturnType<typeof getLeaves>>[number];
 export type SalaryPaymentRow = Awaited<ReturnType<typeof getSalaryPayments>>[number];
+export type InstalmentRow = Awaited<ReturnType<typeof getInstalments>>[number];
+export type PayrollSheetRow = Awaited<ReturnType<typeof getPayrollSheet>>[number];
+export type AttendanceGridRow = Awaited<ReturnType<typeof getAttendanceGridForMonth>>[number];
+export type AttendanceDayRow = Awaited<ReturnType<typeof getAttendanceForDate>>[number];
+export type LeaveUsageRow = Awaited<ReturnType<typeof getLeaveUsage>>[number];

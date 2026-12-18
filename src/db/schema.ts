@@ -678,24 +678,28 @@ export const attendance = pgTable(
     markedAt: timestamp("marked_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
     markedBy: integer("marked_by").notNull().references(() => users.id),
   },
-  (t) => [uniqueIndex("attendance_employee_date").on(t.employeeId, t.date)]
+  (t) => [uniqueIndex("attendance_employee_date").on(t.employeeId, t.date), index("attendance_date").on(t.date)]
 );
 
 // status gates pay: only "approved" leaves deduct pay (bug fix — HR's
 // original app stored a status but never read it, so a pending leave still
 // cut pay there).
-export const leaves = pgTable("leaves", {
-  id: serial("id").primaryKey(),
-  employeeId: text("employee_id").notNull().references(() => employees.id),
-  startDate: text("start_date").notNull(),
-  endDate: text("end_date").notNull(),
-  leaveType: text("leave_type").notNull(),
-  days: doublePrecision("days").notNull(), // raw, user-editable, not computed
-  notes: text("notes").notNull().default(""),
-  status: text("status", { enum: ["pending", "approved", "rejected"] }).notNull().default("approved"),
-  createdBy: integer("created_by").notNull().references(() => users.id),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
-});
+export const leaves = pgTable(
+  "leaves",
+  {
+    id: serial("id").primaryKey(),
+    employeeId: text("employee_id").notNull().references(() => employees.id),
+    startDate: text("start_date").notNull(),
+    endDate: text("end_date").notNull(),
+    leaveType: text("leave_type").notNull(),
+    days: doublePrecision("days").notNull(), // raw, user-editable, not computed
+    notes: text("notes").notNull().default(""),
+    status: text("status", { enum: ["pending", "approved", "rejected"] }).notNull().default("approved"),
+    createdBy: integer("created_by").notNull().references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (t) => [index("leaves_employee").on(t.employeeId)]
+);
 
 export const holidays = pgTable("holidays", {
   id: serial("id").primaryKey(),
@@ -731,6 +735,30 @@ export const salaryPayments = pgTable(
   (t) => [uniqueIndex("salary_payments_employee_month").on(t.employeeId, t.workMonth)]
 );
 
+// HR redesign Release 1 (migration 0013): each amount actually handed over
+// against a salary_payments row — the first payment and every later "Pay
+// balance". salary_payments.amountPaid/balance/paymentType are cached totals
+// of the non-voided rows here, refreshed by refreshPaymentTotals() in the
+// same atomic() as every write. Mistakes are voided (voidedAt + reason),
+// never deleted.
+export const salaryPaymentInstalments = pgTable(
+  "salary_payment_instalments",
+  {
+    id: serial("id").primaryKey(),
+    paymentId: integer("payment_id").notNull().references(() => salaryPayments.id),
+    paidDate: text("paid_date").notNull(), // date-only ISO
+    amount: doublePrecision("amount").notNull(),
+    mode: text("mode", { enum: ["cash", "bank", "upi", "cheque"] }).notNull().default("cash"),
+    reference: text("reference").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
+    voidReason: text("void_reason"),
+    createdBy: integer("created_by").notNull().references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (t) => [index("spi_payment").on(t.paymentId), index("spi_paid_date").on(t.paidDate)]
+);
+
 // Singleton row (id is always `true`); see migration 0003 for the CHECK(id)
 // constraint. paydayOfNextMonth is deliberately not a column — HR's original
 // app stored it but computeSalary() always hardcoded day 7, so carrying the
@@ -742,6 +770,9 @@ export const hrSettings = pgTable("hr_settings", {
   signatoryName: text("signatory_name").notNull().default(""),
   signatoryTitle: text("signatory_title").notNull().default(""),
   perDayDenominator: integer("per_day_denominator").notNull().default(26),
+  // Days after a partial payment's first instalment that the rest falls due
+  // (was a hardcoded 3 in the ported app). Migration 0013.
+  balanceDueDays: integer("balance_due_days").notNull().default(3),
   shifts: jsonb("shifts")
     .notNull()
     .default(

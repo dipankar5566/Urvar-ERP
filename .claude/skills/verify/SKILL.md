@@ -688,3 +688,21 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   environment; filter `PlivoSDK` out of console-error assertions.
 - Seeding verify rows: make the script idempotent (delete its own `R2-TEST-*` rows first) — a failed
   run otherwise leaves them behind and the next run hits unique `batch_no`.
+
+## Gotchas found verifying HR redesign Release 1 (instalment payments)
+
+- **`DialogTrigger render={<span>{trigger}</span>} nativeButton={false}` (the FormDialog/PODialog
+  pattern) puts a `role="button"` span around the real `<button>`**, so
+  `row.getByRole("button", { name: "Pay balance" })` is a strict-mode violation (2 matches). Target
+  the native element: `row.locator("button", { hasText: "Pay balance" })`, or by aria-label
+  `button[aria-label^="Void payment of 519 "]`. `hr-release1-verify.mjs` is the reference.
+- **PlivoSDK logs `[ERROR] LOGIN | Error in getting token…` to the console on every page in
+  headless Chrome** (app-shell calling bar). Exclude `PlivoSDK` when failing a run on console
+  errors; still fail on "Base UI".
+- **`npm run lint` lints `.next-verify/` while it exists** (~1800 errors from generated chunks).
+  Delete `.next-verify` after the verify run before judging lint.
+- **Run every clone-targeted script with the clone `DATABASE_URL` injected in the child env —
+  never a bare `node scripts/x.mjs`.** A stray bare run hits live `urvar_erp_dev`. The HR backfill
+  survived it only because live lacked the new table (the INSERT failed inside its transaction).
+- HR clone recipe (dump → restore → apply 0013 → backfill → `verifybot` admin, password only in
+  child env) lived in a scratchpad `hr-clone.mjs`; copy its shape for the next HR release.

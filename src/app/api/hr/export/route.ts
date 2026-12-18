@@ -7,7 +7,7 @@
 // never disagree with what's on screen.
 import ExcelJS from "exceljs";
 import { requireCapability } from "@/lib/session";
-import { getAttendanceGridForMonth, getEmployees, computeSalaryForMonth, type EffectiveStatus } from "@/modules/hr/queries";
+import { getAttendanceGridForMonth, computeSalaryForMonthAll, type EffectiveStatus } from "@/modules/hr/queries";
 
 const FILL = {
   presentFull: "FFC6EFCE",
@@ -74,8 +74,9 @@ export async function GET(req: Request) {
     return new Response("Provide ?month=YYYY-MM", { status: 400 });
   }
 
-  const [grid, employees] = await Promise.all([getAttendanceGridForMonth(monthISO), getEmployees()]);
-  const basicById = new Map(employees.map((e) => [e.id, e.basicSalary]));
+  // One batch salary computation for everyone (the old loop ran four
+  // queries per employee).
+  const [grid, salaries] = await Promise.all([getAttendanceGridForMonth(monthISO), computeSalaryForMonthAll(monthISO)]);
   const label = monthLabel(monthISO);
 
   const workbook = new ExcelJS.Workbook();
@@ -87,9 +88,9 @@ export async function GET(req: Request) {
     ...Array.from({ length: dayCount }, (_, i) => ({ header: String(i + 1), width: 5 })),
   ];
   for (const row of grid) {
-    const excelRow = attSheet.addRow([row.employeeName, ...row.days.map((d) => shortLabel(d.eff))]);
+    const excelRow = attSheet.addRow([row.employeeName, ...row.days.map((d) => (d.employed ? shortLabel(d.eff) : ""))]);
     row.days.forEach((d, i) => {
-      const fill = fillFor(d.eff);
+      const fill = d.employed ? fillFor(d.eff) : undefined;
       if (fill) excelRow.getCell(i + 2).fill = { type: "pattern", pattern: "solid", fgColor: { argb: fill } };
     });
   }
@@ -105,11 +106,10 @@ export async function GET(req: Request) {
     { header: "Phone Recharge", width: 14 },
     { header: "Net", width: 12 },
   ];
-  for (const row of grid) {
-    const computed = await computeSalaryForMonth(row.employeeId, monthISO, 0);
+  for (const computed of salaries) {
     salSheet.addRow([
-      row.employeeName,
-      basicById.get(row.employeeId) ?? 0,
+      computed.employeeName,
+      computed.basicSalary,
       computed.workingDays,
       Math.round(computed.perDay * 100) / 100,
       computed.unpaidDays,

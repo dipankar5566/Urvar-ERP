@@ -47,6 +47,11 @@ import {
   Building2,
   ClipboardList,
   FileBarChart,
+  UserRound,
+  CalendarCheck,
+  CalendarOff,
+  IndianRupee,
+  SlidersHorizontal,
 } from "lucide-react";
 import { useTheme } from "@/components/theme-provider";
 import { cn } from "@/lib/utils";
@@ -70,7 +75,13 @@ const NAV = [
   { href: "/batches", label: "Batches", icon: Layers },
   { href: "/inventory", label: "Inventory", icon: Boxes },
   { href: "/procurement", label: "Procurement", icon: Truck },
-  { href: "/hr", label: "HR", icon: Users, capability: "hr" as Capability },
+  { href: "/hr", label: "HR Overview", icon: Users, capability: "hr" as Capability },
+  { href: "/hr/employees", label: "Employees", icon: UserRound, capability: "hr" as Capability },
+  { href: "/hr/attendance", label: "Attendance", icon: CalendarCheck, capability: "hr" as Capability },
+  { href: "/hr/leaves", label: "Leaves & Holidays", icon: CalendarOff, capability: "hr" as Capability },
+  { href: "/hr/payments", label: "Salary & Payments", icon: IndianRupee, capability: "hr" as Capability },
+  { href: "/hr/reports", label: "HR Reports", icon: FileBarChart, capability: "hr" as Capability },
+  { href: "/hr/settings", label: "HR Settings", icon: SlidersHorizontal, capability: "hr" as Capability },
   { href: "/sales", label: "Sales", icon: Briefcase, capability: "sales" as Capability },
   { href: "/customers", label: "Customers", icon: Contact2, capability: "sales" as Capability },
   { href: "/quotations", label: "Quotations", icon: FileText, capability: "sales" as Capability },
@@ -107,7 +118,7 @@ type NavItem = (typeof NAV)[number];
 function groupOf(href: string): string | null {
   if (href === "/dashboard") return null;
   if (href.startsWith("/accounting")) return "Accounting";
-  if (href === "/hr") return "HR";
+  if (href === "/hr" || href.startsWith("/hr/")) return "HR";
   if (["/sales", "/customers", "/quotations", "/orders", "/field-visits", "/calls", "/reports"].includes(href))
     return "Sales";
   if (href === "/masters") return "Admin";

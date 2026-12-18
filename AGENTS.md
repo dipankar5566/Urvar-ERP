@@ -54,7 +54,15 @@ further) are in `C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.m
   `holidays`, `salary_payments`, `hr_settings`, all in this database's own `public` schema,
   normal (non-`crm_`-prefixed) snake_case; HR never lived in the CRM tables. `employees.id`
   (`EMP00N`) comes from this database's own `employee_id_seq` column default. Aadhaar/PAN/bank
-  fields are AES-256-GCM-encrypted at rest via `src/lib/crypto.ts`.
+  fields are AES-256-GCM-encrypted at rest via `src/lib/crypto.ts`. Since the HR redesign
+  (Release 1, migration 0013) salary money lives in `salary_payment_instalments`: a
+  `salary_payments` row is the month's frozen snapshot (computed server-side by
+  `computeSalaryForMonth`, never from client figures), and its `amount_paid`/`balance`/
+  `payment_type` are cached totals of the non-voided instalments, refreshed by
+  `refreshPaymentTotals()` in the same `atomic()` as every instalment write. Partial balances are
+  paid off with `payBalance`; mistakes are voided (`voidInstalment`), never deleted. The UI is
+  split into sub-pages (`/hr`, `/hr/employees[/id]`, `/hr/attendance`, `/hr/leaves`,
+  `/hr/payments`, `/hr/reports`, `/hr/settings`); list screens never decrypt PII.
 - **Both former standalone apps' domains now serve this app.** `hr.urvarindia.com` and
   `crm.urvarindia.com` are Cloudflare tunnels pointing at this app's own port 3001 (see
   Deployment reality below); `src/proxy.ts` plus the shared `src/lib/host-landing.ts` helper
@@ -403,8 +411,10 @@ src/
       procurement/              # vendors' purchase orders, approve/cancel/close workflow,
                                  # status filter (incl. a synthetic "overdue") via the URL
       masters/                  # products, items, formulas, workflows, warehouses+zones, vendors, users
-      hr/                       # employees, attendance, leaves, holidays, payroll, contracts/
-                                 # payslips (print CSS), admin-only
+      hr/                       # admin-only sub-pages: overview, employees (+ [id] profile/
+                                 # attendance/leaves/payments), attendance, leaves, payments
+                                 # (outstanding, payroll sheet, instalment ledger), reports,
+                                 # settings; contracts/payslips (print CSS)
       sales/                    # leads + pipeline board (@dnd-kit), admin-only ("sales" capability)
       customers/                # customer master, map pin (Leaflet/OSM)
       quotations/               # quotation capture, PDF, email, public accept-token flow
