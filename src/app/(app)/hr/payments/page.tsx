@@ -6,6 +6,8 @@ import {
   getInstalments,
   countInstalments,
   getEmployeeList,
+  getAdvances,
+  countAdvances,
   type InstalmentFilters,
 } from "@/modules/hr/queries";
 import { PAYMENT_MODES, type PaymentMode } from "@/modules/hr/types";
@@ -35,12 +37,16 @@ export default async function HrPaymentsPage(props: { searchParams: Promise<Reco
   };
   const limit = Math.min(Math.max(Number(one(sp.limit)) || 50, 1), 2000);
 
-  const [sheet, outstanding, instalments, instalmentCount, employees] = await Promise.all([
+  const advLimit = Math.min(Math.max(Number(one(sp.advLimit)) || 25, 1), 1000);
+
+  const [sheet, outstanding, instalments, instalmentCount, employees, advances, advanceCount] = await Promise.all([
     getPayrollSheet(month),
     getOutstandingPayments(),
     getInstalments(filters, limit),
     countInstalments(filters),
     getEmployeeList(),
+    getAdvances({}, advLimit),
+    countAdvances({}),
   ]);
 
   return (
@@ -55,6 +61,9 @@ export default async function HrPaymentsPage(props: { searchParams: Promise<Reco
       limit={limit}
       filters={filters}
       employees={employees.map((e) => ({ id: e.id, name: e.name }))}
+      advances={advances}
+      advanceCount={advanceCount}
+      advLimit={advLimit}
     />
   );
 }

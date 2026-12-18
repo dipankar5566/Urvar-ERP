@@ -16,6 +16,7 @@ import { fmtMoney, fmtQty } from "@/lib/format";
 import { localDateISO } from "@/lib/dates";
 import { recordSalary, payBalance, voidInstalment, updateSalaryRecord, previewSalary } from "@/modules/hr/actions";
 import { PAYMENT_MODES, PAYMENT_MODE_LABELS, type PaymentMode } from "@/modules/hr/types";
+import type { OpenAdvance } from "@/modules/hr/queries";
 
 function ModeSelect({ id, value, onChange }: { id: string; value: PaymentMode; onChange: (m: PaymentMode) => void }) {
   return (
@@ -46,7 +47,8 @@ export type RecordSalarySeed = {
   deductions: number;
   grossSalary: number;
   phoneRecharge: number;
-  netSalary: number;
+  netSalary: number; // before advances
+  openAdvances: OpenAdvance[];
 };
 
 // Records a month's salary: the server re-derives every figure from
@@ -72,13 +74,21 @@ function RecordSalaryFields({ seed, onDone }: { seed: RecordSalarySeed; onDone: 
   const [pending, startTransition] = useTransition();
   const [phone, setPhone] = useState(String(seed.phoneRecharge || 0));
   const [preview, setPreview] = useState({ unpaidDays: seed.unpaidDays, deductions: seed.deductions, grossSalary: seed.grossSalary, netSalary: seed.netSalary });
-  const [amount, setAmount] = useState(String(seed.netSalary));
+  // Advances given on or before the month's end are recovered by default
+  // (any day-of-month compares <= "-31"); later ones can be ticked by hand.
+  const [ticked, setTicked] = useState<Set<number>>(
+    () => new Set(seed.openAdvances.filter((a) => a.givenDate <= `${seed.monthISO}-31`).map((a) => a.id))
+  );
+  const advanceOf = (set: Set<number>) => seed.openAdvances.filter((a) => set.has(a.id)).reduce((s, a) => s + a.amount, 0);
+  const netAfter = (net: number, set: Set<number>) => Math.max(0, Math.round((net - advanceOf(set)) * 100) / 100);
+  const [amount, setAmount] = useState(() => String(netAfter(seed.netSalary, ticked)));
   const [paidDate, setPaidDate] = useState(localDateISO());
   const [mode, setMode] = useState<PaymentMode>("cash");
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(false);
   const firstRun = useRef(true);
+  const tickedRef = useRef(ticked);
 
   useEffect(() => {
     if (firstRun.current) {
@@ -92,7 +102,7 @@ function RecordSalaryFields({ seed, onDone }: { seed: RecordSalarySeed; onDone: 
       setLoading(false);
       if (result.ok) {
         setPreview(result.data);
-        setAmount(String(result.data.netSalary));
+        setAmount(String(netAfter(result.data.netSalary, tickedRef.current)));
       } else {
         toast.error(result.error);
       }
@@ -100,8 +110,20 @@ function RecordSalaryFields({ seed, onDone }: { seed: RecordSalarySeed; onDone: 
     return () => clearTimeout(t);
   }, [phone, seed.employeeId, seed.monthISO]);
 
+  function toggleAdvance(id: number) {
+    const next = new Set(ticked);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setTicked(next);
+    tickedRef.current = next;
+    setAmount(String(netAfter(preview.netSalary, next)));
+  }
+
+  const advanceTotal = advanceOf(ticked);
+  const advancesTooMuch = advanceTotal > preview.netSalary + 0.005;
+  const netPayable = netAfter(preview.netSalary, ticked);
   const amountNum = Number(amount) || 0;
-  const balance = Math.max(0, preview.netSalary - amountNum);
+  const balance = Math.max(0, netPayable - amountNum);
 
   function submit() {
     const fd = new FormData();
@@ -113,6 +135,7 @@ function RecordSalaryFields({ seed, onDone }: { seed: RecordSalarySeed; onDone: 
     fd.set("mode", mode);
     fd.set("reference", reference);
     fd.set("notes", notes);
+    for (const id of ticked) fd.append("advanceIds", String(id));
     startTransition(async () => {
       const result = await recordSalary(fd);
       if (result.ok) {
@@ -140,12 +163,29 @@ function RecordSalaryFields({ seed, onDone }: { seed: RecordSalarySeed; onDone: 
         <SummaryRow label="Gross salary" value={fmtMoney(preview.grossSalary)} />
         <SummaryRow label={`Unpaid days (${fmtQty(preview.unpaidDays)})`} value={`− ${fmtMoney(preview.deductions)}`} />
         <SummaryRow label="Phone recharge" value={fmtMoney(Number(phone) || 0)} />
-        <SummaryRow label={loading ? "Net salary (updating…)" : "Net salary"} value={fmtMoney(preview.netSalary)} strong />
+        {advanceTotal > 0 && <SummaryRow label="Advances recovered" value={`− ${fmtMoney(advanceTotal)}`} />}
+        <SummaryRow label={loading ? "Net salary (updating…)" : "Net salary"} value={fmtMoney(netPayable)} strong />
       </div>
+      {seed.openAdvances.length > 0 && (
+        <fieldset className="space-y-1 rounded-md border p-3 text-sm">
+          <legend className="px-1 text-xs text-muted-foreground">Open advances — tick to recover from this salary</legend>
+          {seed.openAdvances.map((a) => (
+            <label key={a.id} className="flex items-center gap-2">
+              <input type="checkbox" checked={ticked.has(a.id)} onChange={() => toggleAdvance(a.id)} aria-label={`Recover advance of ${a.amount} given ${a.givenDate}`} />
+              <span className="flex-1">
+                {a.givenDate}
+                {a.reference ? ` · ${a.reference}` : ""}
+              </span>
+              <span className="tabular-nums">{fmtMoney(a.amount)}</span>
+            </label>
+          ))}
+          {advancesTooMuch && <p className="pt-1 text-xs text-destructive">Selected advances exceed this month&apos;s salary — untick some.</p>}
+        </fieldset>
+      )}
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-2">
           <Label htmlFor="rs-amount">Amount paid now</Label>
-          <Input id="rs-amount" type="number" min={0} max={preview.netSalary} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+          <Input id="rs-amount" type="number" min={0} max={netPayable} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required />
         </div>
         <div className="space-y-2">
           <Label htmlFor="rs-date">Date</Label>
@@ -174,7 +214,7 @@ function RecordSalaryFields({ seed, onDone }: { seed: RecordSalarySeed; onDone: 
         <Textarea id="rs-notes" value={notes} onChange={(e) => setNotes(e.target.value)} />
       </div>
       <DialogFooter>
-        <Button type="submit" disabled={pending || loading}>
+        <Button type="submit" disabled={pending || loading || advancesTooMuch}>
           {pending ? "Saving…" : "Record salary"}
         </Button>
       </DialogFooter>
@@ -303,7 +343,7 @@ export function EditSalaryRecordDialog({
   payment,
   trigger,
 }: {
-  payment: { id: number; employeeName: string; workMonth: string; phoneRecharge: number; notes: string };
+  payment: { id: number; employeeName: string; workMonth: string; phoneRecharge: number; notes: string; advanceRecovered: number };
   trigger: React.ReactNode;
 }) {
   return (
@@ -311,7 +351,7 @@ export function EditSalaryRecordDialog({
       <input type="hidden" name="paymentId" value={payment.id} />
       <div className="space-y-2">
         <Label htmlFor={`esr-phone-${payment.id}`}>Phone recharge</Label>
-        <Input id={`esr-phone-${payment.id}`} name="phoneRecharge" type="number" min={0} step="0.01" defaultValue={payment.phoneRecharge} />
+        <Input key={payment.phoneRecharge} id={`esr-phone-${payment.id}`} name="phoneRecharge" type="number" min={0} step="0.01" defaultValue={payment.phoneRecharge} />
       </div>
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" name="recalculate" className="mt-1" />
@@ -320,9 +360,14 @@ export function EditSalaryRecordDialog({
           <span className="block text-xs text-muted-foreground">Use after correcting attendance or leave for {payment.workMonth}.</span>
         </span>
       </label>
+      {payment.advanceRecovered > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {fmtMoney(payment.advanceRecovered)} of advances was recovered from this salary and stays deducted.
+        </p>
+      )}
       <div className="space-y-2">
         <Label htmlFor={`esr-notes-${payment.id}`}>Notes</Label>
-        <Textarea id={`esr-notes-${payment.id}`} name="notes" defaultValue={payment.notes} />
+        <Textarea key={payment.notes} id={`esr-notes-${payment.id}`} name="notes" defaultValue={payment.notes} />
       </div>
     </FormDialog>
   );

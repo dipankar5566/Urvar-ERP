@@ -15,6 +15,7 @@ import {
   holidays,
   salaryPayments,
   salaryPaymentInstalments,
+  salaryAdvances,
   hrSettings,
   users,
 } from "@/db/schema";
@@ -128,6 +129,7 @@ const paymentColumns = {
   phoneRecharge: salaryPayments.phoneRecharge,
   grossSalary: salaryPayments.grossSalary,
   netSalary: salaryPayments.netSalary,
+  advanceRecovered: salaryPayments.advanceRecovered,
   amountPaid: salaryPayments.amountPaid,
   balance: salaryPayments.balance,
   dueDate: salaryPayments.dueDate,
@@ -228,6 +230,69 @@ export async function getSalaryPaymentDetail(paymentId: number) {
     bankIfsc: decryptOrNull(bankIfscEnc),
     instalments,
   };
+}
+
+// ---------- Salary advances ----------
+
+export type AdvanceFilters = { employeeId?: string };
+
+// Newest first. An advance is "open" until a salary record recovers it
+// (recoveredPaymentId set) — voided ones stay listed, struck through.
+export async function getAdvances(f: AdvanceFilters = {}, limit = 100) {
+  return db
+    .select({
+      id: salaryAdvances.id,
+      employeeId: salaryAdvances.employeeId,
+      employeeName: employees.name,
+      givenDate: salaryAdvances.givenDate,
+      amount: salaryAdvances.amount,
+      mode: salaryAdvances.mode,
+      reference: salaryAdvances.reference,
+      notes: salaryAdvances.notes,
+      recoveredPaymentId: salaryAdvances.recoveredPaymentId,
+      recoveredMonth: salaryPayments.workMonth,
+      voidedAt: salaryAdvances.voidedAt,
+      voidReason: salaryAdvances.voidReason,
+      createdAt: salaryAdvances.createdAt,
+    })
+    .from(salaryAdvances)
+    .innerJoin(employees, eq(salaryAdvances.employeeId, employees.id))
+    .leftJoin(salaryPayments, eq(salaryAdvances.recoveredPaymentId, salaryPayments.id))
+    .where(f.employeeId ? eq(salaryAdvances.employeeId, f.employeeId) : undefined)
+    .orderBy(desc(salaryAdvances.givenDate), desc(salaryAdvances.id))
+    .limit(limit);
+}
+
+export async function countAdvances(f: AdvanceFilters = {}) {
+  const [row] = await db
+    .select({ n: count() })
+    .from(salaryAdvances)
+    .where(f.employeeId ? eq(salaryAdvances.employeeId, f.employeeId) : undefined);
+  return row?.n ?? 0;
+}
+
+export type OpenAdvance = { id: number; employeeId: string; givenDate: string; amount: number; reference: string };
+
+// Advances still waiting to be recovered from a salary (not voided, not yet
+// pointed at a salary record), oldest first.
+export async function getOpenAdvances(employeeId?: string): Promise<OpenAdvance[]> {
+  return db
+    .select({
+      id: salaryAdvances.id,
+      employeeId: salaryAdvances.employeeId,
+      givenDate: salaryAdvances.givenDate,
+      amount: salaryAdvances.amount,
+      reference: salaryAdvances.reference,
+    })
+    .from(salaryAdvances)
+    .where(
+      and(
+        isNull(salaryAdvances.voidedAt),
+        isNull(salaryAdvances.recoveredPaymentId),
+        employeeId ? eq(salaryAdvances.employeeId, employeeId) : undefined
+      )
+    )
+    .orderBy(asc(salaryAdvances.givenDate), asc(salaryAdvances.id));
 }
 
 // ---------- Derived attendance / salary (computed on read) ----------
@@ -488,21 +553,34 @@ export async function getAttendanceForDate(dateISOStr: string) {
 }
 
 // The Payments page's payroll sheet: every employee's live computation for
-// a month next to whatever salary record already exists for it.
+// a month next to whatever salary record already exists for it. Unrecorded
+// rows also carry the employee's open advances — recordSalary() offers them
+// for recovery, pre-ticked when given on or before the month's end.
 export async function getPayrollSheet(monthISO: string) {
-  const records = await getSalaryPayments({ workMonth: monthISO });
+  const [records, openAdvances] = await Promise.all([getSalaryPayments({ workMonth: monthISO }), getOpenAdvances()]);
   const recordByEmp = new Map(records.map((r) => [r.employeeId, r]));
+  const advancesByEmp = new Map<string, OpenAdvance[]>();
+  for (const a of openAdvances) {
+    const arr = advancesByEmp.get(a.employeeId) ?? [];
+    arr.push(a);
+    advancesByEmp.set(a.employeeId, arr);
+  }
   const computed = await computeSalaryForMonthAll(
     monthISO,
     new Map(records.map((r) => [r.employeeId, r.phoneRecharge]))
   );
-  return computed.map((c) => ({ ...c, record: recordByEmp.get(c.employeeId) ?? null }));
+  return computed.map((c) => ({
+    ...c,
+    record: recordByEmp.get(c.employeeId) ?? null,
+    openAdvances: advancesByEmp.get(c.employeeId) ?? [],
+  }));
 }
 
 export type EmployeeListRow = Awaited<ReturnType<typeof getEmployeeList>>[number];
 export type EmployeeDetail = NonNullable<Awaited<ReturnType<typeof getEmployeeDetail>>>;
 export type LeaveRow = Awaited<ReturnType<typeof getLeaves>>[number];
 export type SalaryPaymentRow = Awaited<ReturnType<typeof getSalaryPayments>>[number];
+export type AdvanceRow = Awaited<ReturnType<typeof getAdvances>>[number];
 export type InstalmentRow = Awaited<ReturnType<typeof getInstalments>>[number];
 export type PayrollSheetRow = Awaited<ReturnType<typeof getPayrollSheet>>[number];
 export type AttendanceGridRow = Awaited<ReturnType<typeof getAttendanceGridForMonth>>[number];

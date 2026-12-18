@@ -2,14 +2,14 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { and, eq, count, isNull, sql } from "drizzle-orm";
+import { and, eq, count, inArray, isNull, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db";
-import { employees, attendance, leaves, holidays, salaryPayments, salaryPaymentInstalments, hrSettings } from "@/db/schema";
+import { employees, attendance, leaves, holidays, salaryPayments, salaryPaymentInstalments, salaryAdvances, hrSettings } from "@/db/schema";
 import { requireCapability } from "@/lib/session";
 import { atomic, writeAudit } from "@/lib/ledger";
 import { encrypt } from "@/lib/crypto";
 import { localDateISO } from "@/lib/dates";
-import { computeSalaryForMonth, getHrSettings, type SalaryComputation } from "@/modules/hr/queries";
+import { computeSalaryForMonth, getHrSettings, getOpenAdvances, type SalaryComputation } from "@/modules/hr/queries";
 import { PAYMENT_MODES } from "@/modules/hr/types";
 import type { ActionResult } from "@/modules/masters/actions";
 
@@ -119,12 +119,13 @@ export async function saveEmployee(formData: FormData): Promise<ActionResult> {
 export async function deleteEmployee(employeeId: string): Promise<ActionResult> {
   try {
     const user = await requireCapability("hr");
-    const [a, l, p] = await Promise.all([
+    const [a, l, p, adv] = await Promise.all([
       db.select({ n: count() }).from(attendance).where(eq(attendance.employeeId, employeeId)),
       db.select({ n: count() }).from(leaves).where(eq(leaves.employeeId, employeeId)),
       db.select({ n: count() }).from(salaryPayments).where(eq(salaryPayments.employeeId, employeeId)),
+      db.select({ n: count() }).from(salaryAdvances).where(eq(salaryAdvances.employeeId, employeeId)),
     ]);
-    if (a[0]!.n > 0 || l[0]!.n > 0 || p[0]!.n > 0) {
+    if (a[0]!.n > 0 || l[0]!.n > 0 || p[0]!.n > 0 || adv[0]!.n > 0) {
       return { ok: false, error: "This employee has attendance, leave or payment history and cannot be deleted" };
     }
     await atomic(async (tx) => {
@@ -377,6 +378,7 @@ const recordSalarySchema = z.object({
   mode: paymentModeSchema.default("cash"),
   reference: z.string().trim().optional(),
   notes: z.string().trim().optional(),
+  advanceIds: z.array(z.coerce.number().int().min(1)).default([]),
 });
 
 export async function recordSalary(formData: FormData): Promise<ActionResult> {
@@ -386,7 +388,7 @@ export async function recordSalary(formData: FormData): Promise<ActionResult> {
     for (const k of ["reference", "notes", "phoneRecharge"]) {
       if (raw[k] === "") delete raw[k];
     }
-    const data = recordSalarySchema.parse(raw);
+    const data = recordSalarySchema.parse({ ...raw, advanceIds: [...new Set(formData.getAll("advanceIds").map(String))] });
 
     const currentMonth = localDateISO().slice(0, 7);
     if (data.workMonth >= currentMonth) {
@@ -401,26 +403,17 @@ export async function recordSalary(formData: FormData): Promise<ActionResult> {
     if (computed.employedDays === 0) {
       return { ok: false, error: "This employee had not joined yet in that month" };
     }
-    if (data.amountPaid > computed.netSalary + MONEY_EPSILON) {
-      return { ok: false, error: `Amount paid is more than the net salary (${computed.netSalary})` };
+    // Early pre-check so the common mistakes return before a transaction
+    // opens; the authoritative figure is re-read under a row lock below.
+    const advanceTotalGuess = data.advanceIds.length
+      ? (await getOpenAdvances(data.employeeId)).filter((a) => data.advanceIds.includes(a.id)).reduce((s, a) => s + a.amount, 0)
+      : 0;
+    if (advanceTotalGuess > computed.netSalary + MONEY_EPSILON) {
+      return { ok: false, error: "The selected advances exceed this month's salary — untick some" };
     }
-
-    const snapshot = {
-      employeeId: data.employeeId,
-      workMonth: data.workMonth,
-      paidDate: data.paidDate,
-      basicSalary: computed.basicSalary,
-      leaveDays: computed.unpaidDays,
-      deductions: computed.deductions,
-      phoneRecharge: computed.phoneRecharge,
-      grossSalary: computed.grossSalary,
-      netSalary: computed.netSalary,
-      amountPaid: 0,
-      balance: computed.netSalary,
-      dueDate: null,
-      paymentType: "partial" as const,
-      notes: data.notes ?? "",
-    };
+    if (data.amountPaid > computed.netSalary - advanceTotalGuess + MONEY_EPSILON) {
+      return { ok: false, error: `Amount paid is more than the net salary (${round2(computed.netSalary - advanceTotalGuess)})` };
+    }
 
     await atomic(async (tx) => {
       const existing = (
@@ -431,7 +424,46 @@ export async function recordSalary(formData: FormData): Promise<ActionResult> {
       )[0];
       if (existing) throw new Error(`Salary for ${data.workMonth} is already recorded for this employee — use Pay balance`);
 
+      const advances = data.advanceIds.length
+        ? await tx
+            .select()
+            .from(salaryAdvances)
+            .where(and(inArray(salaryAdvances.id, data.advanceIds), eq(salaryAdvances.employeeId, data.employeeId)))
+            .for("update")
+        : [];
+      if (advances.length !== data.advanceIds.length || advances.some((a) => a.voidedAt || a.recoveredPaymentId)) {
+        throw new Error("One of the selected advances is no longer open — reload and try again");
+      }
+      const advanceRecovered = round2(advances.reduce((s, a) => s + a.amount, 0));
+      if (advanceRecovered > computed.netSalary + MONEY_EPSILON) {
+        throw new Error("The selected advances exceed this month's salary — untick some");
+      }
+      const netSalary = round2(Math.max(0, computed.netSalary - advanceRecovered));
+      if (data.amountPaid > netSalary + MONEY_EPSILON) {
+        throw new Error(`Amount paid is more than the net salary (${netSalary})`);
+      }
+      const snapshot = {
+        employeeId: data.employeeId,
+        workMonth: data.workMonth,
+        paidDate: data.paidDate,
+        basicSalary: computed.basicSalary,
+        leaveDays: computed.unpaidDays,
+        deductions: computed.deductions,
+        phoneRecharge: computed.phoneRecharge,
+        grossSalary: computed.grossSalary,
+        advanceRecovered,
+        netSalary,
+        amountPaid: 0,
+        balance: netSalary,
+        dueDate: null,
+        paymentType: "partial" as const,
+        notes: data.notes ?? "",
+      };
+
       const inserted = (await tx.insert(salaryPayments).values({ ...snapshot, createdBy: user.id }).returning())[0];
+      if (advances.length) {
+        await tx.update(salaryAdvances).set({ recoveredPaymentId: inserted.id }).where(inArray(salaryAdvances.id, data.advanceIds));
+      }
       let instalmentId: number | undefined;
       if (data.amountPaid > 0) {
         const inst = (
@@ -458,6 +490,7 @@ export async function recordSalary(formData: FormData): Promise<ActionResult> {
         after: {
           ...snapshot,
           ...totals,
+          advancesRecovered: advances.map((a) => ({ id: a.id, amount: a.amount, givenDate: a.givenDate })),
           firstInstalment: instalmentId ? { id: instalmentId, amount: data.amountPaid, mode: data.mode } : null,
         },
       });
@@ -611,18 +644,29 @@ export async function updateSalaryRecord(formData: FormData): Promise<ActionResu
       };
       if (data.recalculate) {
         const c = await computeSalaryForMonth(before.employeeId, before.workMonth, data.phoneRecharge);
+        if (before.advanceRecovered > c.netSalary + MONEY_EPSILON) {
+          throw new Error(
+            `Advances of ${before.advanceRecovered} were recovered from this record but it now calculates only ${c.netSalary} — delete the record to release them`
+          );
+        }
         figures = {
           basicSalary: c.basicSalary,
           leaveDays: c.unpaidDays,
           deductions: c.deductions,
           phoneRecharge: c.phoneRecharge,
           grossSalary: c.grossSalary,
-          netSalary: c.netSalary,
+          netSalary: round2(Math.max(0, c.netSalary - before.advanceRecovered)),
         };
       } else {
+        const beforeAdvances = before.grossSalary + data.phoneRecharge - before.deductions;
+        if (before.advanceRecovered > beforeAdvances + MONEY_EPSILON) {
+          throw new Error(
+            `Advances of ${before.advanceRecovered} were recovered from this record — phone recharge can't bring salary below that`
+          );
+        }
         figures = {
           phoneRecharge: data.phoneRecharge,
-          netSalary: Math.max(0, before.grossSalary + data.phoneRecharge - before.deductions),
+          netSalary: round2(Math.max(0, beforeAdvances - before.advanceRecovered)),
         };
       }
       if (figures.netSalary < before.amountPaid - MONEY_EPSILON) {
@@ -670,6 +714,12 @@ export async function deleteSalaryRecord(paymentId: number): Promise<ActionResul
       if (instalments.some((i) => !i.voidedAt)) {
         throw new Error("This salary record still has payments against it — void them first");
       }
+      // Advances recovered by this record go back to "open".
+      const released = await tx
+        .update(salaryAdvances)
+        .set({ recoveredPaymentId: null })
+        .where(eq(salaryAdvances.recoveredPaymentId, paymentId))
+        .returning({ id: salaryAdvances.id });
       await tx.delete(salaryPaymentInstalments).where(eq(salaryPaymentInstalments.paymentId, paymentId));
       await tx.delete(salaryPayments).where(eq(salaryPayments.id, paymentId));
       await writeAudit(tx, {
@@ -677,7 +727,93 @@ export async function deleteSalaryRecord(paymentId: number): Promise<ActionResul
         action: "hr.delete_salary_record",
         entity: "salary_payments",
         entityId: paymentId,
-        before: { ...before, voidedInstalments: instalments },
+        before: { ...before, voidedInstalments: instalments, releasedAdvanceIds: released.map((a) => a.id) },
+      });
+    });
+    revalidateHr();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// ---------- Salary advances ----------
+// Money handed over ahead of salary. Open until a salary record recovers it
+// (recordSalary above); a recovered advance can't be voided — delete the
+// salary record first, which releases it.
+
+const recordAdvanceSchema = z.object({
+  employeeId: z.string().trim().min(1, "Pick an employee"),
+  givenDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date"),
+  amount: z.coerce.number().positive("Enter an amount"),
+  mode: paymentModeSchema.default("cash"),
+  reference: z.string().trim().optional(),
+  notes: z.string().trim().optional(),
+});
+
+export async function recordAdvance(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireCapability("hr");
+    const raw = Object.fromEntries(formData);
+    for (const k of ["reference", "notes"]) {
+      if (raw[k] === "") delete raw[k];
+    }
+    const data = recordAdvanceSchema.parse(raw);
+    assertNotFuture(data.givenDate, "Advance date");
+    await atomic(async (tx) => {
+      const employee = (
+        await tx.select({ id: employees.id, joinDate: employees.joinDate }).from(employees).where(eq(employees.id, data.employeeId))
+      )[0];
+      if (!employee) throw new Error("Employee not found");
+      if (data.givenDate < employee.joinDate) throw new Error("Advance date is before the employee joined");
+      const inserted = (
+        await tx
+          .insert(salaryAdvances)
+          .values({
+            employeeId: data.employeeId,
+            givenDate: data.givenDate,
+            amount: round2(data.amount),
+            mode: data.mode,
+            reference: data.reference ?? "",
+            notes: data.notes ?? "",
+            createdBy: user.id,
+          })
+          .returning()
+      )[0];
+      await writeAudit(tx, { actorId: user.id, action: "hr.record_advance", entity: "salary_advances", entityId: inserted.id, after: inserted });
+    });
+    revalidateHr();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+const voidAdvanceSchema = z.object({
+  advanceId: z.coerce.number().int().min(1),
+  reason: z.string().trim().min(3, "Give a reason"),
+});
+
+export async function voidAdvance(formData: FormData): Promise<ActionResult> {
+  try {
+    const user = await requireCapability("hr");
+    const data = voidAdvanceSchema.parse(Object.fromEntries(formData));
+    await atomic(async (tx) => {
+      const before = (await tx.select().from(salaryAdvances).where(eq(salaryAdvances.id, data.advanceId)).for("update"))[0];
+      if (!before) throw new Error("Advance not found");
+      if (before.voidedAt) throw new Error("This advance is already voided");
+      if (before.recoveredPaymentId) {
+        throw new Error("This advance has been recovered from a salary — delete that salary record first to release it");
+      }
+      const voidedAt = new Date().toISOString();
+      await tx.update(salaryAdvances).set({ voidedAt, voidReason: data.reason }).where(eq(salaryAdvances.id, data.advanceId));
+      await writeAudit(tx, {
+        actorId: user.id,
+        action: "hr.void_advance",
+        entity: "salary_advances",
+        entityId: before.id,
+        before,
+        after: { voidedAt, voidReason: data.reason },
       });
     });
     revalidateHr();

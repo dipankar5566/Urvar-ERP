@@ -723,7 +723,10 @@ export const salaryPayments = pgTable(
     deductions: doublePrecision("deductions").notNull().default(0),
     phoneRecharge: doublePrecision("phone_recharge").notNull().default(0),
     grossSalary: doublePrecision("gross_salary").notNull().default(0),
-    netSalary: doublePrecision("net_salary").notNull().default(0), // floored at 0 (bug fix)
+    netSalary: doublePrecision("net_salary").notNull().default(0), // floored at 0 (bug fix); after advance recovery
+    // HR redesign Release 2 (migration 0014): advances deducted from this
+    // month's salary — the sum of the salary_advances rows pointing here.
+    advanceRecovered: doublePrecision("advance_recovered").notNull().default(0),
     amountPaid: doublePrecision("amount_paid").notNull().default(0),
     balance: doublePrecision("balance").notNull().default(0),
     dueDate: text("due_date"),
@@ -757,6 +760,30 @@ export const salaryPaymentInstalments = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
   },
   (t) => [index("spi_payment").on(t.paymentId), index("spi_paid_date").on(t.paidDate)]
+);
+
+// HR redesign Release 2 (migration 0014): money given to an employee ahead of
+// salary. Open while recoveredPaymentId is null; recordSalary() deducts the
+// chosen open advances from that month's salary and points them at the
+// salary record (salary_payments.advanceRecovered = their sum). A recovered
+// advance can't be voided; deleting the salary record releases it again.
+export const salaryAdvances = pgTable(
+  "salary_advances",
+  {
+    id: serial("id").primaryKey(),
+    employeeId: text("employee_id").notNull().references(() => employees.id),
+    givenDate: text("given_date").notNull(), // date-only ISO
+    amount: doublePrecision("amount").notNull(),
+    mode: text("mode", { enum: ["cash", "bank", "upi", "cheque"] }).notNull().default("cash"),
+    reference: text("reference").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    recoveredPaymentId: integer("recovered_payment_id").references(() => salaryPayments.id),
+    voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
+    voidReason: text("void_reason"),
+    createdBy: integer("created_by").notNull().references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  },
+  (t) => [index("sa_employee").on(t.employeeId), index("sa_recovered_payment").on(t.recoveredPaymentId), index("sa_given_date").on(t.givenDate)]
 );
 
 // Singleton row (id is always `true`); see migration 0003 for the CHECK(id)

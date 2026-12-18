@@ -9,6 +9,8 @@ import {
   getLeaveUsage,
   getSalaryPayments,
   getInstalments,
+  getAdvances,
+  getOpenAdvances,
   computeSalaryForMonth,
 } from "@/modules/hr/queries";
 import { EmployeeDetailView } from "./employee-detail-view";
@@ -39,13 +41,15 @@ export default async function HrEmployeePage(props: {
   if (!employee) notFound();
 
   const lastMonth = previousMonth(today);
-  const [users, grid, leaves, leaveUsage, records, instalments] = await Promise.all([
+  const [users, grid, leaves, leaveUsage, records, instalments, advances, openAdvances] = await Promise.all([
     getActiveUsers(),
     getAttendanceGridForMonth(month, id),
     getLeaves(id),
     getLeaveUsage(id, month.slice(0, 4)),
     getSalaryPayments({ employeeId: id }),
     getInstalments({ employeeId: id }, 500),
+    getAdvances({ employeeId: id }, 200),
+    getOpenAdvances(id),
   ]);
 
   // Offer "Record salary" for last month straight from this page when it
@@ -66,6 +70,8 @@ export default async function HrEmployeePage(props: {
       leaveUsage={leaveUsage}
       records={records}
       instalments={instalments}
+      advances={advances}
+      openAdvances={openAdvances}
       lastMonthSalary={lastMonthSalary}
     />
   );

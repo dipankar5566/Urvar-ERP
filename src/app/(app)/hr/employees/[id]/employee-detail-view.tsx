@@ -14,11 +14,13 @@ import { deleteEmployee } from "@/modules/hr/actions";
 import { LEAVE_TYPES, WEEKDAYS } from "@/modules/hr/types";
 import { LEAVE_STATUS_BADGE, PAYROLL_STATUS_BADGE, effCellClass, effLabel, effShortCode } from "@/modules/hr/badges";
 import type {
+  AdvanceRow,
   AttendanceGridRow,
   EmployeeDetail,
   InstalmentRow,
   LeaveRow,
   LeaveUsageRow,
+  OpenAdvance,
   SalaryComputation,
   SalaryPaymentRow,
 } from "@/modules/hr/queries";
@@ -26,6 +28,7 @@ import { ConfirmButton, HrPageHeader, MonthPicker, useSetSearchParam } from "../
 import { EmployeeDialog } from "../employees-view";
 import { PayBalanceDialog, RecordSalaryDialog } from "../../payments/payment-dialogs";
 import { InstalmentTable, SalaryRecordActions } from "../../payments/payments-view";
+import { AdvanceTable, GiveAdvanceDialog } from "../../payments/advance-dialogs";
 
 function mask(v: string | null, keep = 4) {
   if (!v) return "—";
@@ -43,9 +46,16 @@ export function EmployeeDetailView(props: {
   leaveUsage: LeaveUsageRow[];
   records: SalaryPaymentRow[];
   instalments: InstalmentRow[];
+  advances: AdvanceRow[];
+  openAdvances: OpenAdvance[];
   lastMonthSalary: SalaryComputation | null;
 }) {
-  const { employee: e, users, tab, month, today, days, leaves, leaveUsage, records, instalments, lastMonthSalary } = props;
+  const { employee: e, users, tab, month, today, days, leaves, leaveUsage, records, instalments, advances, openAdvances, lastMonthSalary } = props;
+  const openAdvanceTotal = openAdvances.reduce((s, a) => s + a.amount, 0);
+  // Same default the Record dialog pre-ticks: advances given on or before the month's end.
+  const lastMonthAdvance = lastMonthSalary
+    ? openAdvances.filter((a) => a.givenDate <= `${lastMonthSalary.monthISO}-31`).reduce((s, a) => s + a.amount, 0)
+    : 0;
   const setParam = useSetSearchParam();
   const router = useRouter();
   const owed = records.reduce((s, r) => s + r.balance, 0);
@@ -201,7 +211,8 @@ export function EmployeeDetailView(props: {
               <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4 text-sm">
                 <span>
                   Salary for <strong>{lastMonthSalary.monthISO}</strong> is not recorded yet — calculated net{" "}
-                  <strong>{fmtMoney(lastMonthSalary.netSalary)}</strong>.
+                  <strong>{fmtMoney(Math.max(0, lastMonthSalary.netSalary - lastMonthAdvance))}</strong>
+                  {lastMonthAdvance > 0 && <> (after {fmtMoney(lastMonthAdvance)} advance)</>}.
                 </span>
                 <RecordSalaryDialog
                   seed={{
@@ -213,6 +224,7 @@ export function EmployeeDetailView(props: {
                     grossSalary: lastMonthSalary.grossSalary,
                     phoneRecharge: 0,
                     netSalary: lastMonthSalary.netSalary,
+                    openAdvances,
                   }}
                   trigger={<Button size="sm">Record salary</Button>}
                 />
@@ -230,6 +242,7 @@ export function EmployeeDetailView(props: {
                     <TableHead>Month</TableHead>
                     <TableHead className="text-right">Gross</TableHead>
                     <TableHead className="text-right">Deductions</TableHead>
+                    <TableHead className="text-right">Advance</TableHead>
                     <TableHead className="text-right">Net</TableHead>
                     <TableHead className="text-right">Paid</TableHead>
                     <TableHead className="text-right">Balance</TableHead>
@@ -246,6 +259,7 @@ export function EmployeeDetailView(props: {
                         <TableCell>{r.workMonth}</TableCell>
                         <TableCell className="text-right tabular-nums">{fmtMoney(r.grossSalary)}</TableCell>
                         <TableCell className="text-right tabular-nums">{fmtMoney(r.deductions)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{r.advanceRecovered > 0 ? `− ${fmtMoney(r.advanceRecovered)}` : "—"}</TableCell>
                         <TableCell className="text-right font-medium tabular-nums">{fmtMoney(r.netSalary)}</TableCell>
                         <TableCell className="text-right tabular-nums">{fmtMoney(r.amountPaid)}</TableCell>
                         <TableCell className="text-right tabular-nums">{fmtMoney(r.balance)}</TableCell>
@@ -266,11 +280,25 @@ export function EmployeeDetailView(props: {
                   })}
                   {records.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={8} className="py-6 text-center text-sm text-muted-foreground">No salary recorded yet.</TableCell>
+                      <TableCell colSpan={9} className="py-6 text-center text-sm text-muted-foreground">No salary recorded yet.</TableCell>
                     </TableRow>
                   )}
                 </TableBody>
               </Table>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+              <CardTitle className="flex flex-wrap items-baseline gap-x-3">
+                Salary advances
+                <span className="text-sm font-normal text-muted-foreground">
+                  {openAdvances.length === 0 ? "none open" : `${fmtMoney(openAdvanceTotal)} open`}
+                </span>
+              </CardTitle>
+              <GiveAdvanceDialog employee={{ id: e.id, name: e.name }} trigger={<Button size="sm">Give advance</Button>} />
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              <AdvanceTable advances={advances} />
             </CardContent>
           </Card>
           <Card>

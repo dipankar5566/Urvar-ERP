@@ -48,6 +48,7 @@ export default async function PayslipPage({ params }: { params: Promise<{ paymen
             <Row label="Unpaid Days" value={fmtQty(payment.leaveDays)} />
             <Row label="Deductions" value={`− ${fmtMoney(payment.deductions)}`} />
             <Row label="Phone Recharge" value={fmtMoney(payment.phoneRecharge)} />
+            {payment.advanceRecovered > 0 && <Row label="Advance Recovered" value={`− ${fmtMoney(payment.advanceRecovered)}`} />}
             <tr className="border-b font-semibold">
               <td className="w-40 py-1">Net Salary</td>
               <td className="py-1">{fmtMoney(payment.netSalary)}</td>

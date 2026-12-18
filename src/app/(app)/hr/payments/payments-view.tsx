@@ -13,8 +13,9 @@ import { fmtMoney, fmtQty } from "@/lib/format";
 import { deleteSalaryRecord } from "@/modules/hr/actions";
 import { PAYROLL_STATUS_BADGE } from "@/modules/hr/badges";
 import { PAYMENT_MODES, PAYMENT_MODE_LABELS } from "@/modules/hr/types";
-import type { InstalmentFilters, InstalmentRow, PayrollSheetRow, SalaryPaymentRow } from "@/modules/hr/queries";
+import type { AdvanceRow, InstalmentFilters, InstalmentRow, PayrollSheetRow, SalaryPaymentRow } from "@/modules/hr/queries";
 import { ConfirmButton, HrPageHeader, MonthPicker, useSetSearchParam } from "../hr-shared";
+import { AdvanceTable, GiveAdvanceDialog } from "./advance-dialogs";
 import { EditSalaryRecordDialog, PayBalanceDialog, RecordSalaryDialog, VoidInstalmentDialog } from "./payment-dialogs";
 
 function daysBetween(fromISO: string, toISO: string): number {
@@ -30,6 +31,11 @@ function isOverdue(p: { balance: number; dueDate: string | null }, today: string
   return p.balance > 0 && !!p.dueDate && p.dueDate < today;
 }
 
+// Same default the Record dialog pre-ticks: open advances given on or before the month's end.
+function pendingAdvances(r: PayrollSheetRow, month: string) {
+  return r.openAdvances.filter((a) => a.givenDate <= `${month}-31`).reduce((s, a) => s + a.amount, 0);
+}
+
 export function PaymentsView(props: {
   month: string;
   maxMonth: string;
@@ -41,15 +47,21 @@ export function PaymentsView(props: {
   limit: number;
   filters: InstalmentFilters;
   employees: { id: string; name: string }[];
+  advances: AdvanceRow[];
+  advanceCount: number;
+  advLimit: number;
 }) {
-  const { month, maxMonth, today, sheet, outstanding, instalments, instalmentCount, limit, filters, employees } = props;
+  const { month, maxMonth, today, sheet, outstanding, instalments, instalmentCount, limit, filters, employees, advances, advanceCount, advLimit } = props;
   const setParam = useSetSearchParam();
   const totalDue = outstanding.reduce((s, p) => s + p.balance, 0);
   const overdueCount = outstanding.filter((p) => isOverdue(p, today)).length;
+  // From the sheet (every employee's open advances), not the paginated list below.
+  const allOpenAdvances = sheet.flatMap((r) => r.openAdvances);
+  const openAdvanceTotal = allOpenAdvances.reduce((s, a) => s + a.amount, 0);
 
   const recordedRows = sheet.filter((r) => r.record);
   const sheetTotals = {
-    net: sheet.reduce((s, r) => s + (r.record ? r.record.netSalary : r.netSalary), 0),
+    net: sheet.reduce((s, r) => s + (r.record ? r.record.netSalary : Math.max(0, r.netSalary - pendingAdvances(r, month))), 0),
     paid: recordedRows.reduce((s, r) => s + r.record!.amountPaid, 0),
     balance: recordedRows.reduce((s, r) => s + r.record!.balance, 0),
   };
@@ -118,6 +130,31 @@ export function PaymentsView(props: {
         )}
       </Card>
 
+      {/* ---------- Advances ---------- */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+          <CardTitle className="flex flex-wrap items-baseline gap-x-3">
+            Salary advances
+            <span className="text-sm font-normal text-muted-foreground">
+              {allOpenAdvances.length === 0
+                ? "none open"
+                : `${fmtMoney(openAdvanceTotal)} open across ${allOpenAdvances.length} advance${allOpenAdvances.length === 1 ? "" : "s"}`}
+            </span>
+          </CardTitle>
+          <GiveAdvanceDialog employees={employees} trigger={<Button size="sm">Give advance</Button>} />
+        </CardHeader>
+        <CardContent className="space-y-3 overflow-x-auto">
+          <AdvanceTable advances={advances} showEmployee />
+          {advances.length < advanceCount && (
+            <div className="flex justify-center">
+              <Button size="sm" variant="outline" onClick={() => setParam({ advLimit: String(advLimit + 25) })}>
+                Show more
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* ---------- Payroll sheet ---------- */}
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
@@ -139,6 +176,7 @@ export function PaymentsView(props: {
                 <TableHead className="text-right">Unpaid days</TableHead>
                 <TableHead className="text-right">Deductions</TableHead>
                 <TableHead className="text-right">Phone</TableHead>
+                <TableHead className="text-right">Advance</TableHead>
                 <TableHead className="text-right">Net</TableHead>
                 <TableHead className="text-right">Paid</TableHead>
                 <TableHead className="text-right">Balance</TableHead>
@@ -152,10 +190,19 @@ export function PaymentsView(props: {
                 const status = !rec ? "unrecorded" : rec.balance <= 0 ? "paid" : isOverdue(rec, today) ? "overdue" : "partial";
                 const b = PAYROLL_STATUS_BADGE[status];
                 // Recorded rows show the frozen snapshot; unrecorded rows the live computation.
+                const pending = pendingAdvances(r, month);
                 const fig = rec
-                  ? { gross: rec.grossSalary, unpaid: rec.leaveDays, ded: rec.deductions, phone: rec.phoneRecharge, net: rec.netSalary }
-                  : { gross: r.grossSalary, unpaid: r.unpaidDays, ded: r.deductions, phone: r.phoneRecharge, net: r.netSalary };
-                const drift = rec && Math.abs(rec.netSalary - r.netSalary) >= 1;
+                  ? { gross: rec.grossSalary, unpaid: rec.leaveDays, ded: rec.deductions, phone: rec.phoneRecharge, adv: rec.advanceRecovered, net: rec.netSalary }
+                  : {
+                      gross: r.grossSalary,
+                      unpaid: r.unpaidDays,
+                      ded: r.deductions,
+                      phone: r.phoneRecharge,
+                      adv: Math.min(pending, r.netSalary),
+                      net: Math.max(0, r.netSalary - pending),
+                    };
+                // r.netSalary is pre-advance; a recorded netSalary is post-advance.
+                const drift = rec && Math.abs(rec.netSalary + rec.advanceRecovered - r.netSalary) >= 1;
                 return (
                   <TableRow key={r.employeeId}>
                     <TableCell>
@@ -173,11 +220,15 @@ export function PaymentsView(props: {
                     <TableCell className="text-right tabular-nums">{fmtQty(fig.unpaid)}</TableCell>
                     <TableCell className="text-right tabular-nums">{fmtMoney(fig.ded)}</TableCell>
                     <TableCell className="text-right tabular-nums">{fmtMoney(fig.phone)}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {fig.adv > 0 ? `− ${fmtMoney(fig.adv)}` : "—"}
+                      {!rec && fig.adv > 0 && <div className="text-xs text-muted-foreground">to recover</div>}
+                    </TableCell>
                     <TableCell className="text-right font-medium tabular-nums">
                       {fmtMoney(fig.net)}
                       {drift && (
                         <div className="text-xs font-normal text-warning" title="Attendance changed after this salary was recorded">
-                          now calculates {fmtMoney(r.netSalary)}
+                          now calculates {fmtMoney(Math.max(0, r.netSalary - rec.advanceRecovered))}
                         </div>
                       )}
                     </TableCell>
@@ -199,6 +250,7 @@ export function PaymentsView(props: {
                               grossSalary: r.grossSalary,
                               phoneRecharge: r.phoneRecharge,
                               netSalary: r.netSalary,
+                              openAdvances: r.openAdvances,
                             }}
                             trigger={<Button size="sm">Record</Button>}
                           />
@@ -215,7 +267,7 @@ export function PaymentsView(props: {
             </TableBody>
             <TableFooter>
               <TableRow>
-                <TableCell colSpan={5}>Total</TableCell>
+                <TableCell colSpan={6}>Total</TableCell>
                 <TableCell className="text-right tabular-nums">{fmtMoney(sheetTotals.net)}</TableCell>
                 <TableCell className="text-right tabular-nums">{fmtMoney(sheetTotals.paid)}</TableCell>
                 <TableCell className="text-right tabular-nums">{fmtMoney(sheetTotals.balance)}</TableCell>
