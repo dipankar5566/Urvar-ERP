@@ -73,7 +73,7 @@ export function NativeSelect(props: React.SelectHTMLAttributes<HTMLSelectElement
     <select
       {...props}
       className={
-        "h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30 " +
+        "h-10 w-full rounded-lg border border-input bg-card px-3 text-sm font-medium outline-none transition-colors hover:border-primary focus-visible:border-2 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/10 disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-60 " +
         (props.className ?? "")
       }
     />

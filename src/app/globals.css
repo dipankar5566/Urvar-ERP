@@ -161,6 +161,18 @@
   html {
     @apply font-sans;
   }
+  body {
+    font-variant-numeric: tabular-nums;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--primary);
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+  :focus-visible {
+    outline-color: var(--ring);
+  }
   h1, h2, h3, h4 {
     font-family: var(--font-heading);
   }
