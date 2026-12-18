@@ -14,6 +14,7 @@ import {
   users,
 } from "@/db/schema";
 import { getSessionUser } from "@/lib/session";
+import { getErpProductCoverage } from "@/modules/sales/product-queries";
 import { MastersView } from "./masters-view";
 
 export default async function MastersPage() {
@@ -31,6 +32,7 @@ export default async function MastersPage() {
     templateRows,
     stageRows,
     userRows,
+    salesSkus,
   ] = await Promise.all([
     db.select().from(products).orderBy(asc(products.name)),
     db.select().from(items).orderBy(asc(items.name)),
@@ -42,11 +44,13 @@ export default async function MastersPage() {
     db.select().from(workflowTemplates).orderBy(asc(workflowTemplates.name)),
     db.select().from(workflowTemplateStages).orderBy(asc(workflowTemplateStages.seq)),
     db.select().from(users).orderBy(asc(users.name)),
+    getErpProductCoverage(),
   ]);
 
   return (
     <MastersView
       products={productRows}
+      salesSkus={salesSkus}
       items={itemRows}
       warehouses={warehouseRows}
       zones={zoneRows}

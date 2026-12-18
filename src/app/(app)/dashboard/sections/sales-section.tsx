@@ -1,10 +1,19 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { KpiCard } from "@/components/kpi-card";
+import { Funnel } from "@/components/funnel";
+import { RankedBars } from "@/components/ranked-bars";
 import { fmtMoney, fmtQty } from "@/lib/format";
 import type { Role } from "@/lib/permissions";
 import { LEAD_STATUS_LABELS } from "@/modules/sales/badges";
-import { getOpenPipeline, getOrderValueTrend, getSalesKpis } from "@/modules/dashboard/sales";
+import {
+  getOpenPipeline,
+  getOrderValueTrend,
+  getSalesFunnel,
+  getSalesKpis,
+  getTopCustomers,
+  getTopProducts,
+} from "@/modules/dashboard/sales";
 import { drillQuery, trendSpan, type Period } from "@/modules/dashboard/period";
 import { canSee } from "@/modules/dashboard/sections";
 import { OrderValueTrendCard } from "../order-value-trend-card";
@@ -14,10 +23,13 @@ export async function SalesSection({ period, role }: { period: Period; role: Rol
   if (!canSee(role, "sales")) return null;
   const span = trendSpan(period);
   const ordersHref = `/orders${drillQuery(period)}`;
-  const [kpis, pipeline, trend] = await Promise.all([
+  const [kpis, pipeline, trend, funnel, topCustomers, topProducts] = await Promise.all([
     getSalesKpis(period.current, period.previous),
     getOpenPipeline(),
     getOrderValueTrend(span),
+    getSalesFunnel(period.current),
+    getTopCustomers(period.current),
+    getTopProducts(period.current),
   ]);
 
   return (
@@ -53,6 +65,53 @@ export async function SalesSection({ period, role }: { period: Period; role: Rol
           hint={`${fmtQty(kpis.ordersBookedCountCur)} orders`}
           href={ordersHref}
         />
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Sales funnel</CardTitle>
+          <p className="text-xs text-muted-foreground">
+            Activity in the selected period, not one group of leads followed through. A later step can exceed an earlier one.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <Funnel
+            steps={[
+              { label: "Leads", value: funnel.leads },
+              { label: "Quotations sent", value: funnel.quotationsSent },
+              { label: "Orders booked", value: funnel.ordersBooked },
+              { label: "Invoiced", value: funnel.invoiced },
+              { label: "Delivered", value: funnel.delivered },
+            ]}
+          />
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Top customers</CardTitle>
+            <p className="text-xs text-muted-foreground">By order value booked in the period.</p>
+          </CardHeader>
+          <CardContent>
+            <RankedBars
+              items={topCustomers.map((c) => ({ key: c.id, name: c.name, value: c.value, display: fmtMoney(c.value) }))}
+              empty="No orders booked in this period."
+            />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Top products</CardTitle>
+            <p className="text-xs text-muted-foreground">By order line value booked in the period.</p>
+          </CardHeader>
+          <CardContent>
+            <RankedBars
+              items={topProducts.map((p) => ({ key: p.name, name: p.name, value: p.value, display: fmtMoney(p.value) }))}
+              empty="No orders booked in this period."
+            />
+          </CardContent>
+        </Card>
       </div>
 
       <Card>

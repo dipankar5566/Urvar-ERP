@@ -45,6 +45,7 @@ import { WorkflowEditor } from "./workflow-editor";
 
 export function MastersView(props: {
   products: Product[];
+  salesSkus: Record<number, string[]>;
   items: Item[];
   warehouses: Warehouse[];
   zones: WarehouseZone[];
@@ -92,6 +93,7 @@ export function MastersView(props: {
                   <TableHead>Code</TableHead>
                   <TableHead>HSN</TableHead>
                   <TableHead>Shelf Life</TableHead>
+                  <TableHead>Sales SKUs</TableHead>
                   <TableHead className="w-10" />
                 </TableRow>
               </TableHeader>
@@ -102,6 +104,17 @@ export function MastersView(props: {
                     <TableCell>{p.code}</TableCell>
                     <TableCell>{p.hsn ?? "—"}</TableCell>
                     <TableCell>{p.shelfLifeMonths} months</TableCell>
+                    <TableCell>
+                      {props.salesSkus[p.id]?.length ? (
+                        <div className="space-y-0.5 text-xs">
+                          {props.salesSkus[p.id].map((s) => (
+                            <div key={s}>{s}</div>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-warning">No Sales SKU</span>
+                      )}
+                    </TableCell>
                     <TableCell>
                       <ProductDialog
                         product={p}

@@ -35,6 +35,8 @@ import {
 import { PIPELINE_STAGES, type Notification } from "@/modules/sales/types";
 import { STAGE_LABELS, LEAD_STATUS_LABELS, LEAD_STATUS_VARIANT } from "@/modules/sales/badges";
 import type { PipelineCard, LeadRow } from "@/modules/sales/queries";
+import type { SalesProductRow, ErpProductOption } from "@/modules/sales/product-queries";
+import { ProductsTab } from "./products-tab";
 
 function money(v: string | null): string {
   return v === null ? "—" : fmtMoney(Number(v));
@@ -363,6 +365,8 @@ export function SalesView(props: {
   unreadCount: number;
   hasCrmIdentity: boolean;
   initialTab?: string;
+  salesProducts: SalesProductRow[];
+  erpProducts: ErpProductOption[];
 }) {
   const router = useRouter();
   const [board, setBoard] = useState(props.board);
@@ -421,6 +425,7 @@ export function SalesView(props: {
         <TabsList>
           <TabsTrigger value="pipeline">Pipeline</TabsTrigger>
           <TabsTrigger value="leads">Leads</TabsTrigger>
+          <TabsTrigger value="products">Products</TabsTrigger>
         </TabsList>
 
         <TabsContent value="pipeline">
@@ -470,6 +475,10 @@ export function SalesView(props: {
               )}
             </TableBody>
           </Table>
+        </TabsContent>
+
+        <TabsContent value="products">
+          <ProductsTab rows={props.salesProducts} erpProducts={props.erpProducts} />
         </TabsContent>
       </Tabs>
     </div>
