@@ -3,10 +3,10 @@
 // itself (src/modules/hr/queries.ts) — the single source of the
 // marked-attendance -> approved-leave -> holiday -> weekly-off -> unmarked
 // precedence — rather than re-deriving it here. Headcount is a plain
-// count(*): employees has no active/terminated flag yet (Phase 1 HR never
-// added one), so every row is a current employee. No PII (Aadhaar/PAN/bank)
+// count(*) of employees not yet past their exit date (HR Release 4; before
+// that every row counted). No PII (Aadhaar/PAN/bank)
 // is read anywhere in this file.
-import { and, eq, gte, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { attendance, employees, holidays, leaves, salaryPayments, salaryPaymentInstalments } from "@/db/schema";
 import { effectiveStatus } from "@/modules/hr/queries";
@@ -14,7 +14,11 @@ import type { DateSpan } from "./period";
 
 export async function getHrKpis(cur: DateSpan, prev: DateSpan, today: string) {
   const [emps, attendanceToday, leavesToday, holidayToday, [pendingRow], [duesRow], [payrollRow]] = await Promise.all([
-    db.select({ id: employees.id, weeklyOff: employees.weeklyOff }).from(employees),
+    // Anyone whose exit date has passed is no longer headcount (HR Release 4).
+    db
+      .select({ id: employees.id, weeklyOff: employees.weeklyOff })
+      .from(employees)
+      .where(or(isNull(employees.exitDate), gte(employees.exitDate, today))),
     db
       .select({ employeeId: attendance.employeeId, status: attendance.status, shift: attendance.shift, leaveType: attendance.leaveType })
       .from(attendance)

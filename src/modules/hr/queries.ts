@@ -6,7 +6,7 @@
 // the functions that actually need it (getEmployeeDetail, payslip), never by
 // list screens.
 
-import { asc, desc, eq, gte, lte, and, gt, isNull, sql, count, type SQL } from "drizzle-orm";
+import { asc, desc, eq, gte, lte, and, or, gt, isNull, sql, count, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import {
   employees,
@@ -44,6 +44,8 @@ export async function getEmployeeList() {
       basicSalary: employees.basicSalary,
       phone: employees.phone,
       joinDate: employees.joinDate,
+      status: employees.status,
+      exitDate: employees.exitDate,
     })
     .from(employees)
     .orderBy(asc(employees.name));
@@ -61,8 +63,18 @@ export async function getEmployeeDetail(employeeId: string) {
   };
 }
 
-export async function getHolidays() {
-  return db.select().from(holidays).orderBy(asc(holidays.date));
+export async function getHolidays(year?: string) {
+  return db
+    .select()
+    .from(holidays)
+    .where(year ? and(gte(holidays.date, `${year}-01-01`), lte(holidays.date, `${year}-12-31`)) : undefined)
+    .orderBy(asc(holidays.date));
+}
+
+// Distinct years that have a holiday, for the year filter.
+export async function getHolidayYears(): Promise<string[]> {
+  const rows = await db.selectDistinct({ y: sql<string>`substr(${holidays.date}, 1, 4)` }).from(holidays);
+  return rows.map((r) => r.y).sort();
 }
 
 export async function getLeaves(employeeId?: string) {
@@ -89,7 +101,7 @@ export async function getLeaves(employeeId?: string) {
 // Approved leave days used per type in a calendar year, against each type's
 // quota (LEAVE_TYPES). A leave spanning the year boundary counts in full in
 // both years — same simplification as the ported app's annual matrix.
-export async function getLeaveUsage(employeeId: string, year: string) {
+export async function getLeaveUsage(employeeId: string, year: string, excludeLeaveId?: number) {
   const rows = await db
     .select({ leaveType: leaves.leaveType, days: sql<number>`sum(${leaves.days})`.mapWith(Number) })
     .from(leaves)
@@ -97,6 +109,7 @@ export async function getLeaveUsage(employeeId: string, year: string) {
       and(
         eq(leaves.employeeId, employeeId),
         eq(leaves.status, "approved"),
+        excludeLeaveId ? sql`${leaves.id} <> ${excludeLeaveId}` : undefined,
         lte(leaves.startDate, `${year}-12-31`),
         gte(leaves.endDate, `${year}-01-01`)
       )
@@ -362,8 +375,8 @@ export function unpaidWeight(eff: EffectiveStatus): number {
   return 0; // holiday, weekly_off, unmarked
 }
 
-type MonthEmployee = { id: string; name: string; basicSalary: number; joinDate: string; weeklyOff: string | null };
-type AttendanceCell = { status: AttendanceStatus; shift: Shift | null; leaveType: string | null; notes: string };
+type MonthEmployee = { id: string; name: string; basicSalary: number; joinDate: string; exitDate: string | null; weeklyOff: string | null };
+export type AttendanceCell = { status: AttendanceStatus; shift: Shift | null; leaveType: string | null; notes: string };
 
 // One read of everything a month's attendance/salary derivation needs — for
 // a single employee or for all of them — so payroll, reports and the export
@@ -376,9 +389,10 @@ async function loadMonthContext(monthISO: string, employeeId?: string) {
 
   const [emps, attendanceRows, leaveRows, holidayRows] = await Promise.all([
     db
-      .select({ id: employees.id, name: employees.name, basicSalary: employees.basicSalary, joinDate: employees.joinDate, weeklyOff: employees.weeklyOff })
+      .select({ id: employees.id, name: employees.name, basicSalary: employees.basicSalary, joinDate: employees.joinDate, exitDate: employees.exitDate, weeklyOff: employees.weeklyOff })
       .from(employees)
-      .where(employeeId ? eq(employees.id, employeeId) : undefined)
+      // Someone who left before this month began has no days in it at all.
+      .where(and(employeeId ? eq(employees.id, employeeId) : undefined, or(isNull(employees.exitDate), gte(employees.exitDate, monthStart))))
       .orderBy(asc(employees.name)),
     db
       .select({ employeeId: attendance.employeeId, date: attendance.date, status: attendance.status, shift: attendance.shift, leaveType: attendance.leaveType, notes: attendance.notes })
@@ -432,7 +446,7 @@ function employeeDays(ctx: MonthContext, monthISO: string, employee: MonthEmploy
   const days: { date: string; employed: boolean; eff: EffectiveStatus; notes: string }[] = [];
   for (let d = 1; d <= ctx.total; d++) {
     const iso = dateISO(monthISO, d);
-    if (iso < employee.joinDate) {
+    if (iso < employee.joinDate || (employee.exitDate !== null && iso > employee.exitDate)) {
       days.push({ date: iso, employed: false, eff: { kind: "unmarked" }, notes: "" });
       continue;
     }
@@ -550,26 +564,26 @@ function nextMonth(monthISO: string): string {
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
 }
 
-// One day across every employee — the Attendance page, any date.
+// One day across every employee — the Attendance page, any date. Someone who
+// has already left by that date isn't listed; `marked` carries the stored row
+// (if any) so the page can highlight the current status and show its note.
 export async function getAttendanceForDate(dateISOStr: string) {
   const ctx = await loadMonthContext(dateISOStr.slice(0, 7));
-  return ctx.emps.map((employee) => {
-    const notYetJoined = dateISOStr < employee.joinDate;
-    return {
-      employeeId: employee.id,
-      employeeName: employee.name,
-      notYetJoined,
-      eff: notYetJoined
-        ? ({ kind: "unmarked" } as EffectiveStatus)
-        : effectiveStatus(
-            dateISOStr,
-            ctx.attendanceByEmp.get(employee.id)?.get(dateISOStr),
-            ctx.leavesByEmp.get(employee.id) ?? [],
-            ctx.holidayMap,
-            employee.weeklyOff
-          ),
-    };
-  });
+  return ctx.emps
+    .filter((employee) => employee.exitDate === null || dateISOStr <= employee.exitDate)
+    .map((employee) => {
+      const notYetJoined = dateISOStr < employee.joinDate;
+      const mark = ctx.attendanceByEmp.get(employee.id)?.get(dateISOStr) ?? null;
+      return {
+        employeeId: employee.id,
+        employeeName: employee.name,
+        notYetJoined,
+        marked: mark,
+        eff: notYetJoined
+          ? ({ kind: "unmarked" } as EffectiveStatus)
+          : effectiveStatus(dateISOStr, mark ?? undefined, ctx.leavesByEmp.get(employee.id) ?? [], ctx.holidayMap, employee.weeklyOff),
+      };
+    });
 }
 
 // The Payments page's payroll sheet: every employee's live computation for

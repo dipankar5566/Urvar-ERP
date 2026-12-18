@@ -78,6 +78,16 @@ further) are in `C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.m
   in the leave summary. `/api/hr/export?report=…` downloads each as .xlsx; no `report` keeps the
   legacy two-sheet `?month=` workbook. The register opts into an A4-landscape named print page
   (`.hr-register` in `globals.css`) so portrait payslips/contracts are unaffected.
+  **Attendance, leaves and exits** (Release 4, migration 0015): `employees.status` (active|exited) is
+  a label; the *rules* key off `employees.exit_date` — attendance lists, `loadMonthContext` (payroll,
+  registers), `employeeDays` (`employed` is false after the exit date, so the exit month prorates for
+  free) and the dashboard/HR headcount all compare dates, never the status. `markAttendance` rejects
+  future dates and dates outside the employment window (`assertMarkable`); `markAttendanceBulk` marks
+  every unmarked employee present/full in one audited call, `clearAttendance` deletes a mark (audited,
+  the day falls back to leave/holiday/weekly-off). `saveLeave` refuses an overlap with another
+  non-rejected leave unless the form sends `allowOverlap=1`; `previewLeave` feeds the dialog its quota
+  balance and overlap list; `setLeaveStatus` approves/rejects a pending leave. `saveHoliday` takes an
+  optional `id` (edit) and rejects a second holiday on one date.
 - **Both former standalone apps' domains now serve this app.** `hr.urvarindia.com` and
   `crm.urvarindia.com` are Cloudflare tunnels pointing at this app's own port 3001 (see
   Deployment reality below); `src/proxy.ts` plus the shared `src/lib/host-landing.ts` helper

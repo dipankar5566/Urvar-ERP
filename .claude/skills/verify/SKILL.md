@@ -733,3 +733,18 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
 - **Export routes**: use `ctx.request.get` (shares the login cookie) and parse with ExcelJS;
   an anonymous context gets 403, not a redirect. Exclude `/api/hr/export` from the 4xx/5xx watcher
   because the script deliberately requests bad reports.
+
+## Gotchas found verifying HR redesign Release 4 (attendance / leaves / exits)
+
+- **Every dialog trigger is a `<span role="button">` wrapping the real `<button>`**, so
+  `getByRole("button", { name })` hits two elements (strict-mode violation). Use
+  `locator("button", { hasText })` or `locator('button[aria-label="…"]')`.
+- **FormDialog + `defaultValue` + a refresh after save** makes Base UI log "changing the default value
+  state of an uncontrolled FieldControl" (dev-only, but the verify scripts fail on it). Wrap the form
+  fields in `<Fragment key={…saved values…}>` so they remount (see `EmployeeDialog`, `HolidayDialog`).
+- **Editing a leave that you saved with "Save anyway" shows the overlap warning again** — tick the box
+  again or the server refuses the edit.
+- **Make the day deterministic first**: the clone is a copy of live, so delete today's attendance rows
+  and any leave in the test window before counting "unmarked". `hr-release4-verify.mjs` is the reference.
+- **A recorded month shows its frozen snapshot on the payroll sheet** (gross stays full) with a
+  "now calculates ₹…" hint for the live figure — assert the "Prorated · N/M days" line, not the gross.

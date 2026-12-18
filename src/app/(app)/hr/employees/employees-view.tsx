@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import Link from "next/link";
 import { Plus, FileText, Search } from "lucide-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,20 +26,29 @@ export function EmployeesView({
   owedByEmployee: Record<string, number>;
 }) {
   const [q, setQ] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
   const needle = q.trim().toLowerCase();
-  const shown = needle
-    ? employees.filter((e) => [e.id, e.name, e.role, e.phone].some((v) => v?.toLowerCase().includes(needle)))
-    : employees;
+  const shown = employees
+    .filter((e) => statusFilter === "all" || e.status === statusFilter)
+    .filter((e) => !needle || [e.id, e.name, e.role, e.phone].some((v) => v?.toLowerCase().includes(needle)));
 
   return (
     <div className="space-y-4">
       <HrPageHeader title="Employees" description="Open an employee for their profile, attendance, leave and payments.">
         <EmployeeDialog users={users} trigger={<Button size="sm"><Plus className="mr-1 h-4 w-4" />Add Employee</Button>} />
       </HrPageHeader>
-      <div className="relative max-w-xs">
-        <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-muted-foreground" />
-        <Label htmlFor="emp-search" className="sr-only">Search employees</Label>
-        <Input id="emp-search" className="pl-8" placeholder="Search name, ID, role, phone" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative w-full max-w-xs">
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-muted-foreground" />
+          <Label htmlFor="emp-search" className="sr-only">Search employees</Label>
+          <Input id="emp-search" className="pl-8" placeholder="Search name, ID, role, phone" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <Label htmlFor="emp-status" className="sr-only">Status</Label>
+        <NativeSelect id="emp-status" className="w-36" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <option value="all">All statuses</option>
+          <option value="active">Active</option>
+          <option value="exited">Exited</option>
+        </NativeSelect>
       </div>
       <div className="overflow-x-auto rounded-lg border">
         <Table>
@@ -63,6 +73,11 @@ export function EmployeesView({
                   <Link href={`/hr/employees/${e.id}`} className="font-medium hover:underline">
                     {e.name}
                   </Link>
+                  {e.status === "exited" && (
+                    <Badge variant="outline" className="ml-2">
+                      Exited {e.exitDate}
+                    </Badge>
+                  )}
                 </TableCell>
                 <TableCell>{e.role || "—"}</TableCell>
                 <TableCell>{e.weeklyOff ?? "—"}</TableCell>
@@ -92,7 +107,7 @@ export function EmployeesView({
             {shown.length === 0 && (
               <TableRow>
                 <TableCell colSpan={9} className="py-6 text-center text-sm text-muted-foreground">
-                  No employees match “{q}”.
+                  No employees match.
                 </TableCell>
               </TableRow>
             )}
@@ -108,6 +123,8 @@ export function EmployeesView({
 export function EmployeeDialog({ employee, users, trigger }: { employee?: EmployeeDetail; users: { id: number; name: string }[]; trigger: React.ReactNode }) {
   return (
     <FormDialog trigger={trigger} title={employee ? "Edit Employee" : "Add Employee"} action={saveEmployee}>
+      {/* Remount when the saved values change, or Base UI warns about a moving defaultValue. */}
+      <Fragment key={employee ? JSON.stringify(employee) : "new"}>
       {employee && <input type="hidden" name="id" value={employee.id} />}
       <div className="space-y-2">
         <Label htmlFor="e-name">Name</Label>
@@ -166,6 +183,19 @@ export function EmployeeDialog({ employee, users, trigger }: { employee?: Employ
           <Input id="e-ifsc" name="bankIfsc" defaultValue={employee?.bankIfsc ?? ""} />
         </div>
       </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-2">
+          <Label htmlFor="e-status">Status</Label>
+          <NativeSelect id="e-status" name="status" defaultValue={employee?.status ?? "active"}>
+            <option value="active">Active</option>
+            <option value="exited">Exited</option>
+          </NativeSelect>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="e-exit">Exit date (if exited)</Label>
+          <Input id="e-exit" name="exitDate" type="date" defaultValue={employee?.exitDate ?? ""} />
+        </div>
+      </div>
       <div className="space-y-2">
         <Label htmlFor="e-user">Linked ERP login (optional)</Label>
         <NativeSelect id="e-user" name="userId" defaultValue={employee?.userId ? String(employee.userId) : ""}>
@@ -175,6 +205,7 @@ export function EmployeeDialog({ employee, users, trigger }: { employee?: Employ
           ))}
         </NativeSelect>
       </div>
+      </Fragment>
     </FormDialog>
   );
 }

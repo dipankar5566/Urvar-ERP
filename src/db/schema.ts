@@ -658,6 +658,10 @@ export const employees = pgTable("employees", {
   panEnc: text("pan_enc"),
   bankAccountEnc: text("bank_account_enc"),
   bankIfscEnc: text("bank_ifsc_enc"),
+  // 'exited' always carries an exit_date (last day employed, date-only ISO);
+  // every date-driven rule keys off exit_date, status is the label.
+  status: text("status", { enum: ["active", "exited"] }).notNull().default("active"),
+  exitDate: text("exit_date"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
 });
 

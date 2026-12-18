@@ -12,7 +12,9 @@ export default async function HrAttendancePage(props: { searchParams: Promise<Re
   const today = localDateISO();
   // Any date, read on the server — the old tab only ever had the current
   // month loaded, so picking another month showed "—" for everyone.
-  const date = DATE_RE.test(one(sp.date) ?? "") ? one(sp.date)! : today;
+  const asked = one(sp.date) ?? "";
+  // A future date can't be marked, so it falls back to today.
+  const date = DATE_RE.test(asked) && asked <= today ? asked : today;
   const rows = await getAttendanceForDate(date);
   return <AttendanceView date={date} today={today} rows={rows} />;
 }

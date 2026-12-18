@@ -9,8 +9,15 @@ import { requireCapability } from "@/lib/session";
 import { atomic, writeAudit } from "@/lib/ledger";
 import { encrypt } from "@/lib/crypto";
 import { localDateISO } from "@/lib/dates";
-import { computeSalaryForMonth, getHrSettings, getOpenAdvances, type SalaryComputation } from "@/modules/hr/queries";
-import { PAYMENT_MODES } from "@/modules/hr/types";
+import {
+  computeSalaryForMonth,
+  getAttendanceForDate,
+  getHrSettings,
+  getLeaveUsage,
+  getOpenAdvances,
+  type SalaryComputation,
+} from "@/modules/hr/queries";
+import { LEAVE_TYPES, PAYMENT_MODES } from "@/modules/hr/types";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
@@ -46,6 +53,8 @@ function encOrNull(v: string | undefined): string | null {
 
 // ---------- Employees ----------
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
 const employeeSchema = z.object({
   id: z.string().trim().optional(), // present on edit
   name: z.string().trim().min(1, "Name is required"),
@@ -60,16 +69,21 @@ const employeeSchema = z.object({
   bankAccount: z.string().trim().optional(),
   bankIfsc: z.string().trim().optional(),
   userId: z.coerce.number().min(1).optional(),
+  status: z.enum(["active", "exited"]).optional(),
+  exitDate: z.string().trim().regex(ISO_DATE, "Exit date must be a date").optional(),
 });
 
 export async function saveEmployee(formData: FormData): Promise<ActionResult> {
   try {
     const user = await requireCapability("hr");
     const raw = Object.fromEntries(formData);
-    for (const k of ["weeklyOff", "phone", "aadhaar", "pan", "bankAccount", "bankIfsc", "userId", "id"]) {
+    for (const k of ["weeklyOff", "phone", "aadhaar", "pan", "bankAccount", "bankIfsc", "userId", "id", "status", "exitDate"]) {
       if (raw[k] === "") delete raw[k];
     }
     const data = employeeSchema.parse(raw);
+    const exited = data.status === "exited";
+    if (exited && !data.exitDate) return { ok: false, error: "Enter the exit date (last day employed)" };
+    if (exited && data.exitDate! < data.joinDate) return { ok: false, error: "Exit date is before the join date" };
 
     const values = {
       name: data.name,
@@ -84,6 +98,8 @@ export async function saveEmployee(formData: FormData): Promise<ActionResult> {
       bankAccountEnc: encOrNull(data.bankAccount),
       bankIfscEnc: encOrNull(data.bankIfsc),
       userId: data.userId ?? null,
+      status: exited ? ("exited" as const) : ("active" as const),
+      exitDate: exited ? data.exitDate! : null,
     };
 
     await atomic(async (tx) => {
@@ -151,12 +167,22 @@ export async function deleteEmployee(employeeId: string): Promise<ActionResult> 
 
 const markAttendanceSchema = z.object({
   employeeId: z.string().trim().min(1),
-  date: z.string().trim().min(1),
+  date: z.string().trim().regex(ISO_DATE, "Invalid date"),
   status: z.enum(["present", "half_day", "absent", "on_leave"]),
   shift: z.enum(["morning", "afternoon", "full"]).optional(),
   leaveType: z.string().trim().optional(),
   notes: z.string().trim().optional(),
 });
+
+// A day can be marked only between the employee's join date and their exit
+// date (if any), and never in the future.
+async function assertMarkable(tx: Tx, employeeId: string, date: string) {
+  if (date > localDateISO()) throw new Error("Can't mark attendance for a future date");
+  const emp = (await tx.select({ joinDate: employees.joinDate, exitDate: employees.exitDate }).from(employees).where(eq(employees.id, employeeId)))[0];
+  if (!emp) throw new Error("Employee not found");
+  if (date < emp.joinDate) throw new Error(`Can't mark a day before the employee joined (${emp.joinDate})`);
+  if (emp.exitDate && date > emp.exitDate) throw new Error(`Can't mark a day after the employee's exit date (${emp.exitDate})`);
+}
 
 export async function markAttendance(formData: FormData): Promise<ActionResult> {
   try {
@@ -171,6 +197,7 @@ export async function markAttendance(formData: FormData): Promise<ActionResult> 
     }
 
     await atomic(async (tx) => {
+      await assertMarkable(tx, data.employeeId, data.date);
       const before = (
         await tx
           .select()
@@ -212,17 +239,83 @@ export async function markAttendance(formData: FormData): Promise<ActionResult> 
   }
 }
 
+// Marks everyone still "unmarked" on a day as Present (full shift) in one
+// transaction. People on leave, a holiday or their weekly off are already
+// accounted for by effectiveStatus() and are left alone.
+export async function markAttendanceBulk(date: string): Promise<ActionResult> {
+  try {
+    const user = await requireCapability("hr");
+    if (!ISO_DATE.test(date)) return { ok: false, error: "Invalid date" };
+    if (date > localDateISO()) return { ok: false, error: "Can't mark attendance for a future date" };
+    const rows = await getAttendanceForDate(date);
+    const targets = rows.filter((r) => !r.notYetJoined && r.eff.kind === "unmarked");
+    if (targets.length === 0) return { ok: false, error: "Nobody is unmarked on this day" };
+
+    await atomic(async (tx) => {
+      const now = new Date().toISOString();
+      await tx
+        .insert(attendance)
+        .values(
+          targets.map((r) => ({
+            employeeId: r.employeeId,
+            date,
+            status: "present" as const,
+            shift: "full" as const,
+            leaveType: null,
+            notes: "",
+            markedBy: user.id,
+            markedAt: now,
+          }))
+        )
+        .onConflictDoNothing();
+      await writeAudit(tx, {
+        actorId: user.id,
+        action: "hr.mark_attendance_bulk",
+        entity: "attendance",
+        after: { date, status: "present", employeeIds: targets.map((r) => r.employeeId) },
+      });
+    });
+
+    revalidateHr();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+// Removes a stored mark so the day falls back to leave / holiday / weekly off
+// / unmarked. The deleted row is kept in the audit trail.
+export async function clearAttendance(employeeId: string, date: string): Promise<ActionResult> {
+  try {
+    const user = await requireCapability("hr");
+    if (!ISO_DATE.test(date)) return { ok: false, error: "Invalid date" };
+    await atomic(async (tx) => {
+      const before = (
+        await tx.select().from(attendance).where(and(eq(attendance.employeeId, employeeId), eq(attendance.date, date)))
+      )[0];
+      if (!before) throw new Error("There is no mark to clear");
+      await tx.delete(attendance).where(eq(attendance.id, before.id));
+      await writeAudit(tx, { actorId: user.id, action: "hr.clear_attendance", entity: "attendance", entityId: before.id, before });
+    });
+    revalidateHr();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 // ---------- Leaves ----------
 
 const leaveSchema = z.object({
   id: z.coerce.number().min(1).optional(),
   employeeId: z.string().trim().min(1),
-  startDate: z.string().trim().min(1),
-  endDate: z.string().trim().min(1),
+  startDate: z.string().trim().regex(ISO_DATE, "Invalid start date"),
+  endDate: z.string().trim().regex(ISO_DATE, "Invalid end date"),
   leaveType: z.string().trim().min(1),
   days: z.coerce.number().min(0).optional(),
   notes: z.string().trim().optional(),
   status: z.enum(["pending", "approved", "rejected"]).optional(),
+  allowOverlap: z.string().optional(), // "1" once the admin has seen the overlap warning
 });
 
 function inclusiveDays(start: string, end: string): number {
@@ -230,30 +323,93 @@ function inclusiveDays(start: string, end: string): number {
   return Math.max(1, Math.round(ms / 86_400_000) + 1);
 }
 
+// Half-day leave counts 0.5 per day; the Leaves dialog mirrors this default.
+function defaultLeaveDays(leaveType: string, start: string, end: string): number {
+  return (leaveType === "HD" ? 0.5 : 1) * inclusiveDays(start, end);
+}
+
+// Other pending/approved leaves of the same employee that share a day with
+// [start, end] (a rejected leave never counts).
+async function findOverlaps(tx: Tx | typeof db, employeeId: string, start: string, end: string, excludeId?: number) {
+  const rows = await tx
+    .select({ id: leaves.id, startDate: leaves.startDate, endDate: leaves.endDate, leaveType: leaves.leaveType, status: leaves.status })
+    .from(leaves)
+    .where(
+      and(
+        eq(leaves.employeeId, employeeId),
+        sql`${leaves.status} <> 'rejected'`,
+        sql`${leaves.startDate} <= ${end}`,
+        sql`${leaves.endDate} >= ${start}`,
+        excludeId ? sql`${leaves.id} <> ${excludeId}` : undefined
+      )
+    );
+  return rows;
+}
+
+// Read-only helper for the leave dialog: overlaps plus the employee's balance
+// for the leave type in the leave's year (approved leave only).
+export async function previewLeave(input: {
+  employeeId: string;
+  startDate: string;
+  endDate: string;
+  leaveType: string;
+  excludeId?: number;
+}): Promise<
+  | { ok: true; data: { overlaps: { id: number; startDate: string; endDate: string; leaveType: string; status: string }[]; quota: number | null; used: number; year: string } }
+  | { ok: false; error: string }
+> {
+  try {
+    await requireCapability("hr");
+    if (!ISO_DATE.test(input.startDate) || !ISO_DATE.test(input.endDate) || input.endDate < input.startDate) {
+      return { ok: false, error: "Pick a valid date range" };
+    }
+    const year = input.startDate.slice(0, 4);
+    const [overlaps, usage] = await Promise.all([
+      findOverlaps(db, input.employeeId, input.startDate, input.endDate, input.excludeId),
+      getLeaveUsage(input.employeeId, year, input.excludeId),
+    ]);
+    const row = usage.find((u) => u.code === input.leaveType);
+    return { ok: true, data: { overlaps, quota: row?.quota ?? null, used: row?.used ?? 0, year } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
+  }
+}
+
 export async function saveLeave(formData: FormData): Promise<ActionResult> {
   try {
     const user = await requireCapability("hr");
     const raw = Object.fromEntries(formData);
-    for (const k of ["id", "days", "notes", "status"]) {
+    for (const k of ["id", "days", "notes", "status", "allowOverlap"]) {
       if (raw[k] === "") delete raw[k];
     }
     const data = leaveSchema.parse(raw);
     if (data.endDate < data.startDate) return { ok: false, error: "End date is before start date" };
-
-    const values = {
-      employeeId: data.employeeId,
-      startDate: data.startDate,
-      endDate: data.endDate,
-      leaveType: data.leaveType,
-      days: data.days ?? inclusiveDays(data.startDate, data.endDate),
-      notes: data.notes ?? "",
-      status: data.status ?? "approved",
-    };
+    if (!LEAVE_TYPES[data.leaveType]) return { ok: false, error: "Unknown leave type" };
 
     await atomic(async (tx) => {
+      const before = data.id ? (await tx.select().from(leaves).where(eq(leaves.id, data.id))).at(0) : undefined;
+      if (data.id && !before) throw new Error("Leave not found");
+
+      const values = {
+        employeeId: data.employeeId,
+        startDate: data.startDate,
+        endDate: data.endDate,
+        leaveType: data.leaveType,
+        days: data.days ?? defaultLeaveDays(data.leaveType, data.startDate, data.endDate),
+        notes: data.notes ?? "",
+        // An edit keeps the leave's current status unless one is sent.
+        status: data.status ?? before?.status ?? "approved",
+      };
+
+      if (values.status !== "rejected" && data.allowOverlap !== "1") {
+        const overlaps = await findOverlaps(tx, values.employeeId, values.startDate, values.endDate, data.id);
+        if (overlaps.length > 0) {
+          const o = overlaps[0];
+          throw new Error(`Overlaps an existing leave (${o.startDate} → ${o.endDate}, ${o.leaveType}, ${o.status}). Tick "Save anyway" to keep both.`);
+        }
+      }
+
       if (data.id) {
-        const before = (await tx.select().from(leaves).where(eq(leaves.id, data.id!)))[0];
-        if (!before) throw new Error("Leave not found");
         await tx.update(leaves).set(values).where(eq(leaves.id, data.id!));
         await writeAudit(tx, { actorId: user.id, action: "hr.update_leave", entity: "leaves", entityId: data.id, before, after: values });
       } else {
@@ -284,20 +440,59 @@ export async function deleteLeave(leaveId: number): Promise<ActionResult> {
   }
 }
 
+// Approve or reject a leave. Only approved leave touches attendance/salary, so
+// this is what makes a pending request count (or stop counting).
+export async function setLeaveStatus(leaveId: number, status: "approved" | "rejected"): Promise<ActionResult> {
+  try {
+    const user = await requireCapability("hr");
+    z.enum(["approved", "rejected"]).parse(status);
+    await atomic(async (tx) => {
+      const before = (await tx.select().from(leaves).where(eq(leaves.id, leaveId)))[0];
+      if (!before) throw new Error("Leave not found");
+      if (before.status === status) throw new Error(`Leave is already ${status}`);
+      await tx.update(leaves).set({ status }).where(eq(leaves.id, leaveId));
+      await writeAudit(tx, {
+        actorId: user.id,
+        action: status === "approved" ? "hr.approve_leave" : "hr.reject_leave",
+        entity: "leaves",
+        entityId: leaveId,
+        before: { status: before.status },
+        after: { status },
+      });
+    });
+    revalidateHr();
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 // ---------- Holidays ----------
 
 const holidaySchema = z.object({
-  date: z.string().trim().min(1),
+  id: z.coerce.number().min(1).optional(),
+  date: z.string().trim().regex(ISO_DATE, "Invalid date"),
   name: z.string().trim().min(1, "Name is required"),
 });
 
 export async function saveHoliday(formData: FormData): Promise<ActionResult> {
   try {
     const user = await requireCapability("hr");
-    const data = holidaySchema.parse(Object.fromEntries(formData));
+    const raw = Object.fromEntries(formData);
+    if (raw.id === "") delete raw.id;
+    const { id, ...data } = holidaySchema.parse(raw);
     await atomic(async (tx) => {
-      const inserted = (await tx.insert(holidays).values(data).returning())[0];
-      await writeAudit(tx, { actorId: user.id, action: "hr.create_holiday", entity: "holidays", entityId: inserted.id, after: data });
+      const clash = (await tx.select({ id: holidays.id }).from(holidays).where(eq(holidays.date, data.date))).find((h) => h.id !== id);
+      if (clash) throw new Error("There is already a holiday on that date");
+      if (id) {
+        const before = (await tx.select().from(holidays).where(eq(holidays.id, id)))[0];
+        if (!before) throw new Error("Holiday not found");
+        await tx.update(holidays).set(data).where(eq(holidays.id, id));
+        await writeAudit(tx, { actorId: user.id, action: "hr.update_holiday", entity: "holidays", entityId: id, before, after: data });
+      } else {
+        const inserted = (await tx.insert(holidays).values(data).returning())[0];
+        await writeAudit(tx, { actorId: user.id, action: "hr.create_holiday", entity: "holidays", entityId: inserted.id, after: data });
+      }
     });
     revalidateHr();
     return { ok: true };
