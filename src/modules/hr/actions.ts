@@ -17,11 +17,19 @@ import {
   getOpenAdvances,
   type SalaryComputation,
 } from "@/modules/hr/queries";
+import { postPayrollPayout, reversePayrollPayout } from "@/lib/accounting/payroll";
 import { LEAVE_TYPES, PAYMENT_MODES } from "@/modules/hr/types";
 import type { ActionResult } from "@/modules/masters/actions";
 
 function fail(e: unknown): ActionResult {
   return { ok: false, error: e instanceof Error ? e.message : "Something went wrong" };
+}
+
+// Payroll posts to Accounting as the signed-in user, who therefore needs a
+// linked accounting identity — refuse before any write rather than half-post.
+function accountingUserId(user: { crmUserId: string | null }): string {
+  if (!user.crmUserId) throw new Error("Your login is not linked to an Accounting user, so this payment cannot be posted to the books");
+  return user.crmUserId;
 }
 
 // Every HR sub-page (/hr, /hr/payments, /hr/employees/[id], …) reads the same
@@ -590,6 +598,7 @@ export async function recordSalary(formData: FormData): Promise<ActionResult> {
       return { ok: false, error: "Salary cannot be recorded for the current or a future month" };
     }
     assertNotFuture(data.paidDate, "Paid date");
+    const postedById = data.amountPaid > 0 ? accountingUserId(user) : "";
 
     const [computed, settings] = await Promise.all([
       computeSalaryForMonth(data.employeeId, data.workMonth, data.phoneRecharge),
@@ -660,6 +669,7 @@ export async function recordSalary(formData: FormData): Promise<ActionResult> {
         await tx.update(salaryAdvances).set({ recoveredPaymentId: inserted.id }).where(inArray(salaryAdvances.id, data.advanceIds));
       }
       let instalmentId: number | undefined;
+      let journalEntryId: string | undefined;
       if (data.amountPaid > 0) {
         const inst = (
           await tx
@@ -675,6 +685,20 @@ export async function recordSalary(formData: FormData): Promise<ActionResult> {
             .returning()
         )[0];
         instalmentId = inst.id;
+        journalEntryId = await postPayrollPayout(
+          {
+            kind: "SALARY_PAYMENT",
+            recordId: inst.id,
+            date: data.paidDate,
+            amount: inst.amount,
+            mode: inst.mode,
+            narration: `Salary ${data.workMonth} — ${computed.employeeName} (${data.employeeId})`,
+            postedById,
+            actorId: user.id,
+          },
+          tx
+        );
+        await tx.update(salaryPaymentInstalments).set({ journalEntryId }).where(eq(salaryPaymentInstalments.id, inst.id));
       }
       const totals = await refreshPaymentTotals(tx, inserted.id, settings.balanceDueDays);
       await writeAudit(tx, {
@@ -686,7 +710,7 @@ export async function recordSalary(formData: FormData): Promise<ActionResult> {
           ...snapshot,
           ...totals,
           advancesRecovered: advances.map((a) => ({ id: a.id, amount: a.amount, givenDate: a.givenDate })),
-          firstInstalment: instalmentId ? { id: instalmentId, amount: data.amountPaid, mode: data.mode } : null,
+          firstInstalment: instalmentId ? { id: instalmentId, amount: data.amountPaid, mode: data.mode, journalEntryId } : null,
         },
       });
     });
@@ -716,6 +740,7 @@ export async function payBalance(formData: FormData): Promise<ActionResult> {
     }
     const data = payBalanceSchema.parse(raw);
     assertNotFuture(data.paidDate, "Paid date");
+    const postedById = accountingUserId(user);
     const settings = await getHrSettings();
 
     await atomic(async (tx) => {
@@ -743,6 +768,21 @@ export async function payBalance(formData: FormData): Promise<ActionResult> {
           })
           .returning()
       )[0];
+      const employeeName = (await tx.select({ name: employees.name }).from(employees).where(eq(employees.id, payment.employeeId)))[0]?.name ?? payment.employeeId;
+      const journalEntryId = await postPayrollPayout(
+        {
+          kind: "SALARY_PAYMENT",
+          recordId: inst.id,
+          date: data.paidDate,
+          amount: inst.amount,
+          mode: inst.mode,
+          narration: `Salary ${payment.workMonth} balance — ${employeeName} (${payment.employeeId})`,
+          postedById,
+          actorId: user.id,
+        },
+        tx
+      );
+      await tx.update(salaryPaymentInstalments).set({ journalEntryId }).where(eq(salaryPaymentInstalments.id, inst.id));
       const totals = await refreshPaymentTotals(tx, payment.id, settings.balanceDueDays);
       await writeAudit(tx, {
         actorId: user.id,
@@ -750,7 +790,7 @@ export async function payBalance(formData: FormData): Promise<ActionResult> {
         entity: "salary_payment_instalments",
         entityId: inst.id,
         before: { paymentId: payment.id, amountPaid: payment.amountPaid, balance: payment.balance },
-        after: { ...inst, ...totals },
+        after: { ...inst, journalEntryId, ...totals },
       });
     });
 
@@ -772,6 +812,8 @@ export async function voidInstalment(formData: FormData): Promise<ActionResult> 
     const data = voidInstalmentSchema.parse(Object.fromEntries(formData));
     const settings = await getHrSettings();
     await atomic(async (tx) => {
+      // Only a payment that was booked needs a reversal, so a pre-R5 payment
+      // can still be voided by a user with no accounting identity.
       const before = (
         await tx
           .select()
@@ -781,6 +823,12 @@ export async function voidInstalment(formData: FormData): Promise<ActionResult> 
       )[0];
       if (!before) throw new Error("Payment not found");
       if (before.voidedAt) throw new Error("This payment is already voided");
+      const reversalEntryId = before.journalEntryId
+        ? await reversePayrollPayout(
+            { entryId: before.journalEntryId, reason: `Salary payment voided: ${data.reason}`, today: localDateISO(), postedById: accountingUserId(user), actorId: user.id },
+            tx
+          )
+        : null;
       const voidedAt = new Date().toISOString();
       await tx
         .update(salaryPaymentInstalments)
@@ -793,7 +841,7 @@ export async function voidInstalment(formData: FormData): Promise<ActionResult> 
         entity: "salary_payment_instalments",
         entityId: before.id,
         before,
-        after: { voidedAt, voidReason: data.reason, recordTotals: totals },
+        after: { voidedAt, voidReason: data.reason, reversalEntryId, recordTotals: totals },
       });
     });
     revalidateHr();
@@ -955,9 +1003,10 @@ export async function recordAdvance(formData: FormData): Promise<ActionResult> {
     }
     const data = recordAdvanceSchema.parse(raw);
     assertNotFuture(data.givenDate, "Advance date");
+    const postedById = accountingUserId(user);
     await atomic(async (tx) => {
       const employee = (
-        await tx.select({ id: employees.id, joinDate: employees.joinDate }).from(employees).where(eq(employees.id, data.employeeId))
+        await tx.select({ id: employees.id, name: employees.name, joinDate: employees.joinDate }).from(employees).where(eq(employees.id, data.employeeId))
       )[0];
       if (!employee) throw new Error("Employee not found");
       if (data.givenDate < employee.joinDate) throw new Error("Advance date is before the employee joined");
@@ -975,7 +1024,21 @@ export async function recordAdvance(formData: FormData): Promise<ActionResult> {
           })
           .returning()
       )[0];
-      await writeAudit(tx, { actorId: user.id, action: "hr.record_advance", entity: "salary_advances", entityId: inserted.id, after: inserted });
+      const journalEntryId = await postPayrollPayout(
+        {
+          kind: "SALARY_ADVANCE",
+          recordId: inserted.id,
+          date: data.givenDate,
+          amount: inserted.amount,
+          mode: inserted.mode,
+          narration: `Salary advance — ${employee.name} (${employee.id})`,
+          postedById,
+          actorId: user.id,
+        },
+        tx
+      );
+      await tx.update(salaryAdvances).set({ journalEntryId }).where(eq(salaryAdvances.id, inserted.id));
+      await writeAudit(tx, { actorId: user.id, action: "hr.record_advance", entity: "salary_advances", entityId: inserted.id, after: { ...inserted, journalEntryId } });
     });
     revalidateHr();
     return { ok: true };
@@ -1000,6 +1063,12 @@ export async function voidAdvance(formData: FormData): Promise<ActionResult> {
       if (before.recoveredPaymentId) {
         throw new Error("This advance has been recovered from a salary — delete that salary record first to release it");
       }
+      const reversalEntryId = before.journalEntryId
+        ? await reversePayrollPayout(
+            { entryId: before.journalEntryId, reason: `Salary advance voided: ${data.reason}`, today: localDateISO(), postedById: accountingUserId(user), actorId: user.id },
+            tx
+          )
+        : null;
       const voidedAt = new Date().toISOString();
       await tx.update(salaryAdvances).set({ voidedAt, voidReason: data.reason }).where(eq(salaryAdvances.id, data.advanceId));
       await writeAudit(tx, {
@@ -1008,7 +1077,7 @@ export async function voidAdvance(formData: FormData): Promise<ActionResult> {
         entity: "salary_advances",
         entityId: before.id,
         before,
-        after: { voidedAt, voidReason: data.reason },
+        after: { voidedAt, voidReason: data.reason, reversalEntryId },
       });
     });
     revalidateHr();

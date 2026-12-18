@@ -748,3 +748,18 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   and any leave in the test window before counting "unmarked". `hr-release4-verify.mjs` is the reference.
 - **A recorded month shows its frozen snapshot on the payroll sheet** (gross stays full) with a
   "now calculates ₹…" hint for the live figure — assert the "Prorated · N/M days" line, not the gross.
+
+## Gotchas found verifying HR redesign Release 5 (payroll posts to Accounting)
+
+- **The verify admin needs an accounting identity.** `users.crm_user_id` is UNIQUE, so `verifybot`
+  can't copy another user's id — on the clone, null the donor's link first, then give it to verifybot
+  (`hr-clone.mjs` does this). Without it every payroll write is refused ("not linked to an Accounting user").
+- **pg returns `timestamp without time zone` as a JS Date in local time** — compare entry dates with
+  `entry_date::text`, never `String(row.entry_date)`.
+- **Target the exact month cell**, not `hasText: "2026-06"`: an older row's due date can contain the
+  same substring and Pay balance then lands on the wrong salary record. Use
+  `getByRole("cell", { name: month, exact: true })`.
+- **Pick the month dynamically**: recent months are usually fully recorded on the clone, so
+  `hr-release5-verify.mjs` walks back until it finds an employee-month with attendance and no salary.
+- Refusal checks (date outside any period, no accounting user) assert the toast text AND that no
+  instalment/advance/journal row was left behind; pre-R5 rows (null `journal_entry_id`) must still void.

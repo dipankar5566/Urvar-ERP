@@ -88,6 +88,21 @@ further) are in `C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.m
   non-rejected leave unless the form sends `allowOverlap=1`; `previewLeave` feeds the dialog its quota
   balance and overlap list; `setLeaveStatus` approves/rejects a pending leave. `saveHoliday` takes an
   optional `id` (edit) and rejects a second holiday on one date.
+  **Payroll in the books** (Release 5, migration 0016): every salary instalment and every salary
+  advance posts Dr Salaries & Wages (`5410`) / Cr Cash on Hand (`cash`) or the default Bank
+  (`bank`/`upi`/`cheque`) through `postPayrollPayout()` (`src/lib/accounting/payroll.ts`), inside
+  the same `atomic()` as the HR write — a refused posting (no open period, no linked accounting
+  user) rolls the whole payment back. Source types `SALARY_PAYMENT` / `SALARY_ADVANCE`, `sourceId` =
+  the instalment/advance id, idempotency key `<type>:<id>:1`; the entry id is stored on
+  `salary_payment_instalments.journal_entry_id` / `salary_advances.journal_entry_id`. Books are
+  **cash-basis for payroll**: an advance is expensed when handed over, and recovering it from salary
+  posts nothing (the salary instalment is already net of it), so a month still sums to its gross.
+  Voiding an instalment or advance calls `reversePayrollPayout()` (mirror entry on the original
+  date while that period is OPEN, otherwise on today; original becomes REVERSED). The signed-in
+  user needs `users.crm_user_id` (accounting identity, unique per user) — `accountingUserId()`
+  refuses before any write otherwise. **No backfill:** instalments/advances recorded before R5 have a
+  null `journal_entry_id`, were never booked, and void without touching the books. Don't post them
+  retroactively without deciding the entry dates/period first.
 - **Both former standalone apps' domains now serve this app.** `hr.urvarindia.com` and
   `crm.urvarindia.com` are Cloudflare tunnels pointing at this app's own port 3001 (see
   Deployment reality below); `src/proxy.ts` plus the shared `src/lib/host-landing.ts` helper

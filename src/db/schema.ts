@@ -758,6 +758,8 @@ export const salaryPaymentInstalments = pgTable(
     mode: text("mode", { enum: ["cash", "bank", "upi", "cheque"] }).notNull().default("cash"),
     reference: text("reference").notNull().default(""),
     notes: text("notes").notNull().default(""),
+    // R5 (migration 0016): the crm_journal_entries row that booked this payment; null for pre-R5 rows.
+    journalEntryId: text("journal_entry_id"),
     voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
     voidReason: text("void_reason"),
     createdBy: integer("created_by").notNull().references(() => users.id),
@@ -782,6 +784,8 @@ export const salaryAdvances = pgTable(
     reference: text("reference").notNull().default(""),
     notes: text("notes").notNull().default(""),
     recoveredPaymentId: integer("recovered_payment_id").references(() => salaryPayments.id),
+    // R5 (migration 0016): the crm_journal_entries row that booked this advance; null for pre-R5 rows.
+    journalEntryId: text("journal_entry_id"),
     voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
     voidReason: text("void_reason"),
     createdBy: integer("created_by").notNull().references(() => users.id),
