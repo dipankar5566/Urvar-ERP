@@ -70,6 +70,14 @@ further) are in `C:\Users\ADMIN\.claude\plans\we-want-to-merge-sparkling-flute.m
   stays pre-advance, so any drift check compares `net + advance_recovered` with the computed
   figure. Recovered advances can't be voided; deleting a salary record releases its advances
   (audit `before.releasedAdvanceIds`); an employee with advances can't be deleted.
+  **Reports** (Release 3, no migration): one page, `/hr/reports?report=register|employee|salary|
+  leaves|dues` (+ `month`/`year`/`from`/`to`/`employee`), computed in `src/modules/hr/reports.ts`
+  from the same `getAttendanceGridForMonth`/`computeSalaryForMonthAll`/`unpaidWeight` the screens
+  use, so a report can't disagree with a screen. Not-employed days are the grid's existing
+  `employed` flag, greyed (`NOT_EMPLOYED_CELL`), not a new status kind. Only approved leave counts
+  in the leave summary. `/api/hr/export?report=…` downloads each as .xlsx; no `report` keeps the
+  legacy two-sheet `?month=` workbook. The register opts into an A4-landscape named print page
+  (`.hr-register` in `globals.css`) so portrait payslips/contracts are unaffected.
 - **Both former standalone apps' domains now serve this app.** `hr.urvarindia.com` and
   `crm.urvarindia.com` are Cloudflare tunnels pointing at this app's own port 3001 (see
   Deployment reality below); `src/proxy.ts` plus the shared `src/lib/host-landing.ts` helper
@@ -421,8 +429,9 @@ src/
       hr/                       # admin-only sub-pages: overview, employees (+ [id] profile/
                                  # attendance/leaves/payments), attendance, leaves, payments
                                  # (outstanding, payroll sheet, instalment ledger, salary advances),
-                                 # reports,
-                                 # settings; contracts/payslips (print CSS)
+                                 # reports (five reports behind a picker: page.tsx +
+                                 # reports-view.tsx + report-tables.tsx; logic in
+                                 # modules/hr/reports.ts), settings; contracts/payslips (print CSS)
       sales/                    # leads + pipeline board (@dnd-kit), admin-only ("sales" capability)
       customers/                # customer master, map pin (Leaflet/OSM)
       quotations/               # quotation capture, PDF, email, public accept-token flow

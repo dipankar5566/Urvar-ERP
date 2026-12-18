@@ -363,7 +363,7 @@ export function unpaidWeight(eff: EffectiveStatus): number {
 }
 
 type MonthEmployee = { id: string; name: string; basicSalary: number; joinDate: string; weeklyOff: string | null };
-type AttendanceCell = { status: AttendanceStatus; shift: Shift | null; leaveType: string | null };
+type AttendanceCell = { status: AttendanceStatus; shift: Shift | null; leaveType: string | null; notes: string };
 
 // One read of everything a month's attendance/salary derivation needs — for
 // a single employee or for all of them — so payroll, reports and the export
@@ -381,7 +381,7 @@ async function loadMonthContext(monthISO: string, employeeId?: string) {
       .where(employeeId ? eq(employees.id, employeeId) : undefined)
       .orderBy(asc(employees.name)),
     db
-      .select({ employeeId: attendance.employeeId, date: attendance.date, status: attendance.status, shift: attendance.shift, leaveType: attendance.leaveType })
+      .select({ employeeId: attendance.employeeId, date: attendance.date, status: attendance.status, shift: attendance.shift, leaveType: attendance.leaveType, notes: attendance.notes })
       .from(attendance)
       .where(
         and(
@@ -429,14 +429,15 @@ type MonthContext = Awaited<ReturnType<typeof loadMonthContext>>;
 function employeeDays(ctx: MonthContext, monthISO: string, employee: MonthEmployee) {
   const empAttendance = ctx.attendanceByEmp.get(employee.id);
   const empLeaves = ctx.leavesByEmp.get(employee.id) ?? [];
-  const days: { date: string; employed: boolean; eff: EffectiveStatus }[] = [];
+  const days: { date: string; employed: boolean; eff: EffectiveStatus; notes: string }[] = [];
   for (let d = 1; d <= ctx.total; d++) {
     const iso = dateISO(monthISO, d);
     if (iso < employee.joinDate) {
-      days.push({ date: iso, employed: false, eff: { kind: "unmarked" } });
+      days.push({ date: iso, employed: false, eff: { kind: "unmarked" }, notes: "" });
       continue;
     }
-    days.push({ date: iso, employed: true, eff: effectiveStatus(iso, empAttendance?.get(iso), empLeaves, ctx.holidayMap, employee.weeklyOff) });
+    const mark = empAttendance?.get(iso);
+    days.push({ date: iso, employed: true, eff: effectiveStatus(iso, mark, empLeaves, ctx.holidayMap, employee.weeklyOff), notes: mark?.notes ?? "" });
   }
   return days;
 }
@@ -528,6 +529,25 @@ export async function getAttendanceGridForMonth(monthISO: string, employeeId?: s
     employeeName: employee.name,
     days: employeeDays(ctx, monthISO, employee),
   }));
+}
+
+// One employee over an arbitrary date range (may span months): every day with
+// its derived status, same code path as the grid so totals can't disagree.
+export async function getEmployeeAttendanceRange(employeeId: string, from: string, to: string) {
+  const days: ReturnType<typeof employeeDays> = [];
+  let employee: MonthEmployee | undefined;
+  for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = nextMonth(m)) {
+    const ctx = await loadMonthContext(m, employeeId);
+    employee = ctx.emps[0];
+    if (!employee) return null;
+    days.push(...employeeDays(ctx, m, employee).filter((d) => d.date >= from && d.date <= to));
+  }
+  return employee ? { employeeId: employee.id, employeeName: employee.name, weeklyOff: employee.weeklyOff, days } : null;
+}
+
+function nextMonth(monthISO: string): string {
+  const [y, m] = monthISO.split("-").map(Number);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
 }
 
 // One day across every employee — the Attendance page, any date.

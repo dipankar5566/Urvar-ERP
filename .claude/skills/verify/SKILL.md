@@ -721,3 +721,15 @@ latest `.dump` file is the quickest way to get a fresh clone without re-dumping 
   guard remove the `disabled` attribute in the page and click. `hr-release2-verify.mjs` is the reference.
 - After a run: drop the clone, kill port 3011, `rm -rf .next-verify`, and
   `git checkout -- tsconfig.json` (next dev rewrites it).
+
+## Gotchas found verifying HR redesign Release 3 (reports)
+
+- **Column headers concatenate their sub-labels in `textContent`** ("SLquota 12"), so derive a
+  leave code with a `^(SL|ML|…)` match, not `split(" ")`. `hr-release3-verify.mjs` is the reference.
+- **Check "not employed" cells against a month wholly before the newest join date** — the newest
+  employee often joined on the 1st, which leaves no partial month to test.
+- **Print layout is testable without printing**: `page.emulateMedia({ media: "print" })` then read
+  `getComputedStyle(el).display` / `.getPropertyValue("page")`.
+- **Export routes**: use `ctx.request.get` (shares the login cookie) and parse with ExcelJS;
+  an anonymous context gets 403, not a redirect. Exclude `/api/hr/export` from the 4xx/5xx watcher
+  because the script deliberately requests bad reports.

@@ -72,6 +72,27 @@ export function effShortCode(eff: EffLike): string {
   return "";
 }
 
+// One colour per leave type from the categorical chart ramp (the code in the
+// cell tells apart the types that share a hue). LWP is unpaid, so it reads as
+// a soft destructive; HD as a half day.
+export const LEAVE_TYPE_CELL: Record<string, string> = {
+  SL: "bg-chart-1/25",
+  ML: "bg-chart-2/25",
+  PL: "bg-chart-3/25",
+  AL: "bg-chart-4/25",
+  PUJ: "bg-chart-5/25",
+  BRV: "bg-chart-2/15",
+  HD: "bg-warning/20",
+  LWP: "bg-destructive/10",
+};
+
+export function leaveCellClass(leaveType: string | null): string {
+  return (leaveType && LEAVE_TYPE_CELL[leaveType]) || "bg-chart-4/25";
+}
+
+// Days before the employee joined: greyed out, struck through by the "not employed" hatch.
+export const NOT_EMPLOYED_CELL = "bg-muted/40 text-muted-foreground/40";
+
 // Cell colour for a derived attendance day, from the semantic theme tokens
 // (globals.css) — never raw emerald/amber utilities. Shared by the employee
 // calendar and the attendance register so both read the same.
@@ -80,9 +101,9 @@ export function effCellClass(eff: EffLike): string {
     if (eff.status === "present") return eff.shift && eff.shift !== "full" ? "bg-warning/20" : "bg-success/20";
     if (eff.status === "half_day") return "bg-warning/20";
     if (eff.status === "absent") return "bg-destructive/20";
-    return eff.leaveType === "LWP" ? "bg-destructive/10" : "bg-chart-4/25";
+    return leaveCellClass(eff.leaveType);
   }
-  if (eff.kind === "leave") return eff.leaveType === "LWP" ? "bg-destructive/10" : "bg-chart-4/25";
+  if (eff.kind === "leave") return leaveCellClass(eff.leaveType);
   if (eff.kind === "holiday") return "bg-info/15";
   if (eff.kind === "weekly_off") return "bg-muted";
   return "";

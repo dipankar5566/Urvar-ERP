@@ -164,3 +164,18 @@
     @apply font-sans;
   }
 }
+
+/* HR attendance register: A4 landscape, only for pages that opt in via .hr-register. */
+@page register {
+  size: A4 landscape;
+  margin: 8mm;
+}
+@media print {
+  .hr-register {
+    page: register;
+    font-size: 9px;
+  }
+  .hr-register .overflow-x-auto {
+    overflow: visible;
+  }
+}
